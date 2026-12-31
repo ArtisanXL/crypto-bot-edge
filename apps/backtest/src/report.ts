@@ -1,13 +1,16 @@
 import type { Strategy, TradingAccountConfig } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal, parseTradingAccountConfig, utcDay } from "@crypto-bot-edge/core";
-import type { BacktestResult } from "./backtest.ts";
+import type { BacktestResult, Simulation } from "./backtest.ts";
 import { simulate } from "./backtest.ts";
 import type { Baseline } from "./baselines.ts";
 import { createBaselines } from "./baselines.ts";
 import type { Dataset } from "./dataset.ts";
 import type { PeriodMetrics } from "./metrics.ts";
 import { measure } from "./metrics.ts";
+import type { RandomTiming } from "./random-timing.ts";
+import { compareWithRandomTiming } from "./random-timing.ts";
 import type { Registration } from "./registration.ts";
+import { createTimingDays, recordDecisions } from "./timing-days.ts";
 import type { Variant, VariantSettings } from "./variants.ts";
 import {
 	countStrategyRules,
@@ -78,6 +81,11 @@ export interface Report {
 	informationalRuns: Array<RunReport>;
 	/** Other strategies to compare with, at the deciding cost and without a daily loss limit. */
 	baselines: Array<BaselineReport>;
+	/**
+	 * How many randomly shifted versions the judged run beats. Null when the period has fewer possible
+	 * shifts than registered draws.
+	 */
+	randomTiming: RandomTiming | null;
 }
 
 /** The account of the registered trend basket. The drawdown limit is off in every backtest. */
@@ -105,24 +113,46 @@ async function runStrategy(
 	strategy: Strategy,
 	orderMinimum: string,
 	{ costPerSide, delayDays, config }: RunSettings,
-): Promise<RunOutcome> {
+): Promise<{ outcome: RunOutcome; history: Simulation["history"] }> {
 	const { result, history } = await simulate(
 		{ config, dataset, orderMinimum, from, to, delayDays },
 		strategy,
 	);
 	const recentFrom = Date.parse(registration.criteria.recentPeriodFrom.value);
 	const recent = measure(history, { from: recentFrom });
-	return { costPerSide, delayDays, config, result, recent };
+	return { outcome: { costPerSide, delayDays, config, result, recent }, history };
 }
 
 async function runVariant(
 	input: ReportInput,
 	{ strategy, ...variant }: Variant,
 	{ costPerSide, delayDays }: Pick<RunReport, "costPerSide" | "delayDays">,
-): Promise<RunReport> {
+): Promise<{ report: RunReport; history: Simulation["history"] }> {
 	const config = createTrendBasketConfig(input.registration, costPerSide);
 	const settings = { costPerSide, delayDays, config };
-	return { ...variant, ...(await runStrategy(input, strategy, variant.orderMinimum, settings)) };
+	const { outcome, history } = await runStrategy(input, strategy, variant.orderMinimum, settings);
+	return { report: { ...variant, ...outcome }, history };
+}
+
+/** Runs the primary variant as it is judged, and compares it with random timing. */
+async function runJudged(
+	input: ReportInput,
+	primary: Variant,
+): Promise<{ report: RunReport; randomTiming: RandomTiming | null }> {
+	const { dataset, registration } = input;
+	const { strategy, decisions } = recordDecisions(primary.strategy, primary.lookbacks.length);
+	const { report, history } = await runVariant(
+		input,
+		{ ...primary, strategy },
+		{ costPerSide: registration.costPerSide.deciding, delayDays: 0 },
+	);
+	const randomTiming = compareWithRandomTiming(
+		await createTimingDays(dataset, decisions, history),
+		registration.randomTiming,
+		registration.seed.value,
+		report.result.sharpe,
+	);
+	return { report, randomTiming };
 }
 
 async function runBaselines(input: ReportInput): Promise<Array<BaselineReport>> {
@@ -133,7 +163,7 @@ async function runBaselines(input: ReportInput): Promise<Array<BaselineReport>> 
 	const reports: Array<BaselineReport> = [];
 	for (const { strategy, config, ...baseline } of createBaselines(dataset, primaryConfig, from)) {
 		const settings = { costPerSide, delayDays: 0, config };
-		const outcome = await runStrategy(input, strategy, orderMinimum, settings);
+		const { outcome } = await runStrategy(input, strategy, orderMinimum, settings);
 		const { strategy: _, ...account } = config;
 		reports.push({ ...baseline, orderMinimum, ...outcome, config: account });
 	}
@@ -142,24 +172,25 @@ async function runBaselines(input: ReportInput): Promise<Array<BaselineReport>> 
 
 /**
  * Runs the primary variant at every registered cost, and once more at the deciding cost with all
- * targets one day late. Then runs each informational variant and each baseline at the deciding cost.
+ * targets one day late. Compares the run at the deciding cost with random timing. Then runs each
+ * informational variant and each baseline at the deciding cost.
  * The same input always gives the same report.
  */
 export async function createReport(input: ReportInput): Promise<Report> {
 	const { dataset, registration, from, to } = input;
 	const { deciding, informational } = registration.costPerSide;
-	const costs = [deciding, ...informational].toSorted((a, b) => a - b);
 	const primary = createPrimaryVariant(registration);
-	const runs: Array<RunReport> = [];
-	for (const costPerSide of costs) {
-		runs.push(await runVariant(input, primary, { costPerSide, delayDays: 0 }));
+	const { report: judged, randomTiming } = await runJudged(input, primary);
+	const undelayed = [judged];
+	for (const costPerSide of informational) {
+		undelayed.push((await runVariant(input, primary, { costPerSide, delayDays: 0 })).report);
 	}
-	runs.push(await runVariant(input, primary, { costPerSide: deciding, delayDays: 1 }));
+	const delayed = await runVariant(input, primary, { costPerSide: deciding, delayDays: 1 });
+	const runs = [...undelayed.toSorted((a, b) => a.costPerSide - b.costPerSide), delayed.report];
 	const informationalRuns: Array<RunReport> = [];
 	for (const variant of createInformationalVariants(dataset, registration, from)) {
-		informationalRuns.push(
-			await runVariant(input, variant, { costPerSide: deciding, delayDays: 0 }),
-		);
+		const { report } = await runVariant(input, variant, { costPerSide: deciding, delayDays: 0 });
+		informationalRuns.push(report);
 	}
 	return {
 		data: { kind: dataset.kind, source: dataset.source, sha256: input.datasetSha256 },
@@ -176,5 +207,6 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		runs,
 		informationalRuns,
 		baselines: await runBaselines(input),
+		randomTiming,
 	};
 }
