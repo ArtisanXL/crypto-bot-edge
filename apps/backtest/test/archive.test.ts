@@ -22,6 +22,9 @@ const getFile = async (path: string) => files.get(path) ?? null;
 
 const row = (time: string) => `${time},1,1,1,1,1,0,1,7,1,1,0\n`;
 
+const overflowedRow = (baseVolume: string, quoteVolume: string) =>
+	`1548892800000,0.00040000,0.00060000,0.00031990,0.00047640,${baseVolume},1548979199999,${quoteVolume},81569,1,1,0\n`;
+
 const respond = (...statuses: Array<number>) => {
 	const request = vi.fn<typeof fetch>();
 	for (const status of statuses) {
@@ -50,6 +53,29 @@ describe("archive files", () => {
 			{ openTime: 1_735_689_600_000, trades: 7 },
 		]);
 		expect(() => parseCandles(row("1735689600001"), "1d")).toThrow("Unexpected 1d candle");
+	});
+
+	it("restores a base volume that overflowed 64 bits, and keeps the published value", () => {
+		const [once] = parseCandles(overflowedRow("-61596941261.09551616", "62154329.51276230"), "1d");
+		expect(once).toMatchObject({
+			baseVolume: "122870499476",
+			publishedBaseVolume: "-61596941261.09551616",
+		});
+		const [beyond] = parseCandles(overflowedRow("15532559262.90448384", "100000000"), "1d");
+		expect(beyond?.baseVolume).toBe("200000000000");
+		const [usual] = parseCandles(overflowedRow("200000000000.00000000", "100000000"), "1d");
+		expect(usual?.baseVolume).toBe("200000000000.00000000");
+		expect(usual).not.toHaveProperty("publishedBaseVolume");
+	});
+
+	it("refuses negative volumes that no single overflow explains, and names every bad row", () => {
+		const bad = [
+			"1548892800000,1,1,1,1,-5,0,1,7,1,1,0",
+			"1548979200000,1,1,1,1,1,0,-1,7,1,1,0",
+			"1549065600000,0.0001,0.0009,0.0001,0.0002,-61596941261.09551616,0,90000000,7,1,1,0",
+		];
+		const error = /-5,0,1,[^]*1,0,-1,[^]*90000000/u;
+		expect(() => parseCandles(bad.join("\n"), "1d")).toThrow(error);
 	});
 });
 

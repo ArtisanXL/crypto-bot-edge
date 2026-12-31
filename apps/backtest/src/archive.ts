@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { crc32, inflateRawSync } from "node:zlib";
-import { DAY_MS } from "@crypto-bot-edge/core";
+import { DAY_MS, Decimal } from "@crypto-bot-edge/core";
 import { FILL_CANDLE_MS } from "@crypto-bot-edge/exchanges";
 
 const BASE_URL = "https://data.binance.vision/data/spot";
@@ -14,6 +14,8 @@ const DIRECTORY_ENTRY = 0x02_01_4b_50;
 const END_OF_DIRECTORY_LENGTH = 22;
 /** Archive times above this are in microseconds: as milliseconds they would be after the year 5000. */
 const MICROSECOND_THRESHOLD = 1e14;
+/** The archive counts volumes in units of 1e-8 with 64 bits, so larger amounts lose this much. */
+const VOLUME_OVERFLOW = new Decimal(2).pow(64).div(1e8);
 
 /** Candle lengths in ms, by their name in the archive. */
 const INTERVALS = { "1d": DAY_MS, "5m": FILL_CANDLE_MS } as const;
@@ -39,7 +41,12 @@ export interface ArchiveCandle {
 	baseVolume: string;
 	/** Traded value, in the quote asset. */
 	quoteVolume: string;
+	/** The base volume in the file, present only when it had overflowed and was restored. */
+	publishedBaseVolume?: string;
 }
+
+/** Rows that cannot be used. The message contains all of them. */
+export class UnexpectedCandleError extends Error {}
 
 /** Returns the text of the only file in a zip archive. Throws when the archive is damaged. */
 export function readZippedText(bytes: Uint8Array): string {
@@ -72,25 +79,68 @@ export function readZippedText(bytes: Uint8Array): string {
 	return content.toString("utf8");
 }
 
-/** Reads a candle file of the archive. Throws when a candle does not open on its interval. */
+type Volumes = Pick<ArchiveCandle, "high" | "low" | "baseVolume" | "quoteVolume">;
+
+/**
+ * Adds back what a base volume lost by overflowing. The average price of a candle, its quote volume
+ * divided by its base volume, lies between its low and its high. When the published volume breaks
+ * that and exactly one number of overflows satisfies it, that one is used. Returns null otherwise.
+ */
+function restoreBaseVolume({ high, low, baseVolume, quoteVolume }: Volumes): string | null {
+	const base = Number(baseVolume);
+	const quote = Number(quoteVolume);
+	if (base >= 0 && quote >= Number(low) * base && quote <= Number(high) * base) {
+		return null;
+	}
+	const published = new Decimal(baseVolume);
+	const smallest = new Decimal(quoteVolume).div(high);
+	const largest = new Decimal(quoteVolume).div(low);
+	const overflows = Decimal.max(1, smallest.minus(published).div(VOLUME_OVERFLOW).ceil());
+	const restored = published.plus(overflows.times(VOLUME_OVERFLOW));
+	const isOnlyMatch = restored.lte(largest) && restored.plus(VOLUME_OVERFLOW).gt(largest);
+	return isOnlyMatch ? restored.toFixed() : null;
+}
+
+function parseCandle(line: string, interval: ArchiveInterval): ArchiveCandle | null {
+	const [time, open = "", high = "", low = "", close = "", baseVolume = "", , ...rest] =
+		line.split(",");
+	const [quoteVolume = "", tradeCount] = rest;
+	const openTime = Number(time) > MICROSECOND_THRESHOLD ? Number(time) / 1000 : Number(time);
+	const trades = Number(tradeCount);
+	const isDecimal =
+		/^-?\d+(\.\d+)?$/u.test(baseVolume) &&
+		[open, high, low, close, quoteVolume].every((value) => /^\d+(\.\d+)?$/u.test(value));
+	if (openTime % INTERVALS[interval] !== 0 || !Number.isInteger(trades) || !isDecimal) {
+		return null;
+	}
+	const candle = { openTime, open, high, low, close, baseVolume, quoteVolume, trades };
+	const restored = restoreBaseVolume(candle);
+	if (restored !== null) {
+		return { ...candle, baseVolume: restored, publishedBaseVolume: baseVolume };
+	}
+	return baseVolume.startsWith("-") ? null : candle;
+}
+
+/**
+ * Reads a candle file of the archive. Throws when a candle does not open on its interval or has
+ * values that make no sense.
+ */
 export function parseCandles(csv: string, interval: ArchiveInterval): Array<ArchiveCandle> {
-	return csv
+	const unexpected: Array<string> = [];
+	const candles = csv
 		.split("\n")
 		.filter((line) => /^\d/u.test(line))
-		.map((line) => {
-			const [time, open = "", high = "", low = "", close = "", baseVolume = "", , ...rest] =
-				line.split(",");
-			const [quoteVolume = "", tradeCount] = rest;
-			const openTime = Number(time) > MICROSECOND_THRESHOLD ? Number(time) / 1000 : Number(time);
-			const trades = Number(tradeCount);
-			const isDecimal = [open, high, low, close, baseVolume, quoteVolume].every((value) =>
-				/^\d+(\.\d+)?$/u.test(value),
-			);
-			if (openTime % INTERVALS[interval] !== 0 || !Number.isInteger(trades) || !isDecimal) {
-				throw new Error(`Unexpected ${interval} candle: ${line}`);
+		.flatMap((line) => {
+			const candle = parseCandle(line, interval);
+			if (!candle) {
+				unexpected.push(`Unexpected ${interval} candle: ${line}`);
 			}
-			return { openTime, open, high, low, close, baseVolume, quoteVolume, trades };
+			return candle ?? [];
 		});
+	if (unexpected.length > 0) {
+		throw new UnexpectedCandleError(unexpected.join("\n"));
+	}
+	return candles;
 }
 
 /**

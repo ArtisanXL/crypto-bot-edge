@@ -315,9 +315,29 @@ describe("the download summary", () => {
 			"instruments",
 			"lastDay",
 			"pairs",
+			"repairedVolumes",
 			"sha256",
 			"tradedOnLastDay",
 		]);
+	});
+});
+
+describe("volumes that overflowed in the archive", () => {
+	const OVERFLOWED = { baseVolume: "-61596941261.09551616", quoteVolume: "200000000000" };
+
+	it("are restored in the dataset and listed for review", async () => {
+		const rows = candleRows("2025-01-01", 1, OVERFLOWED) + candleRows("2025-01-02", 1);
+		const { repairedVolumes } = await download(archiveServer([[january, zip(rows)]]), "2025-01-02");
+		expect(repairedVolumes).toEqual([
+			{
+				symbol: "ABCUSDT",
+				interval: "1d",
+				openTime: "2025-01-01T00:00:00.000Z",
+				published: "-61596941261.09551616",
+				restored: "122870499476",
+			},
+		]);
+		expect(readInstruments()[0]?.candles[0]?.[5]).toBe(122_870_499_476);
 	});
 });
 
@@ -360,6 +380,19 @@ describe("a download that fails", () => {
 			await expect(download(server, "2025-01-31")).rejects.toThrow("checksum");
 			expect(existsSync(output())).toBe(false);
 		}
+	});
+
+	it("names the unexpected candles of every pair and writes no dataset", async () => {
+		const bad = zip(candleRows("2025-01-01", 1, { quoteVolume: "-1" }));
+		const server = archiveServer([
+			[january, bad],
+			[monthlyPath("XYZUSDT", "2025-01"), bad],
+			...dailyFiles("ABCUSDT", "2025-01-01", 1),
+		]);
+		await expect(download(server, "2025-01-01")).rejects.toThrow(
+			/ABCUSDT-1d-2025-01\.zip[^]*XYZUSDT-1d-2025-01\.zip/u,
+		);
+		expect(existsSync(output())).toBe(false);
 	});
 
 	it("writes no dataset when the archive does not reach the last day yet", async () => {
