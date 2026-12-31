@@ -1,7 +1,7 @@
 import { average, DAYS_PER_YEAR, ratio, sampleVariance, sharpeRatio } from "./metrics.ts";
 import type { Registration } from "./registration.ts";
 
-const EULER_MASCHERONI = 0.577_215_664_901_532_9;
+const EULER_MASCHERONI = 0.577_215_664_901_533;
 
 /** Beyond this many standard deviations the normal distribution is 0 or 1 to 15 digits. */
 const NORMAL_LIMIT = 8;

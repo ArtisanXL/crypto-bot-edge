@@ -44,6 +44,10 @@ export function drawBlocks(
 	});
 }
 
+function sharpeOn(returns: ReadonlyArray<number>, days: ReadonlyArray<number>): number | null {
+	return sharpeRatio(days.map((day) => returns[day] ?? Number.NaN));
+}
+
 /** Value at a share from 0 to 1 of the sorted values, interpolated between neighbors. */
 function quantile(sorted: ReadonlyArray<number>, share: number): number {
 	const position = share * (sorted.length - 1);
@@ -88,8 +92,6 @@ export function bootstrapSharpe(
 		return { ...settings, sharpe: null, sharpeDifference: null };
 	}
 	const random = createRandom(seed);
-	const sharpeOn = (returns: ReadonlyArray<number>, days: ReadonlyArray<number>) =>
-		sharpeRatio(days.map((day) => returns[day] ?? Number.NaN));
 	const drawn = Array.from({ length: draws }, () => {
 		const days = drawBlocks(strategy.length, blockDays, random);
 		const sharpe = sharpeOn(strategy, days);
