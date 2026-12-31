@@ -226,7 +226,9 @@ export function planTrades(input: PlanInput): TradePlan {
 
 		if (target.isZero() || crossesZero) {
 			add(reducing, position.neg(), true, true);
-			add(opening, target, false, false);
+			if (crossesZero) {
+				add(opening, target, false, false);
+			}
 		} else if (!input.pending.has(instrumentId) && gap.lte(target.abs().times(input.driftBand))) {
 			continue;
 		} else if (target.abs().lt(position.abs())) {

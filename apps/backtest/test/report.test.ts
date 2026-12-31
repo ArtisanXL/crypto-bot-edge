@@ -3,7 +3,7 @@ import { DAY_MS } from "@crypto-bot-edge/core";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { datasetSchema } from "../src/dataset.ts";
 import { parseRegistration } from "../src/registration.ts";
-import type { Report } from "../src/report.ts";
+import type { Report, RunReport } from "../src/report.ts";
 import { createReport } from "../src/report.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
@@ -49,7 +49,7 @@ describe("the report on the primary variant", () => {
 			period: { firstDay: "2024-07-01", lastDay: "2025-06-30" },
 			seed: 1,
 			orderMinimum: "5",
-			variantsTried: 1,
+			variantsTried: 3,
 			drawdownLimitEnforced: false,
 		});
 		for (const { config } of report.runs) {
@@ -79,6 +79,51 @@ describe("the report on the primary variant", () => {
 			[3 + 7, 4 + 8],
 			[3 + 6, 4 + 8],
 		]);
+	});
+});
+
+describe("the informational variants", () => {
+	let report: Report;
+	let primary: RunReport | undefined;
+	beforeAll(async () => {
+		report = await createReport(input);
+		primary = report.runs.find((run) => run.costPerSide === 0.002 && run.delayDays === 0);
+	});
+
+	it("are kept apart from the primary, at the deciding cost and without a delay", () => {
+		expect(report.runs.map(({ variant }) => variant)).toEqual(Array(4).fill("primary"));
+		expect(report.informationalRuns.map(({ variant }) => variant)).toEqual([
+			"long-lookbacks",
+			"fixed-universe",
+			"no-order-minimum",
+		]);
+		for (const run of report.informationalRuns) {
+			expect(run).toMatchObject({ costPerSide: 0.002, delayDays: 0 });
+			expect(run.config).toEqual(primary?.config);
+			expect(run.result).not.toEqual(primary?.result);
+		}
+	});
+
+	it("each differ from the primary in one setting", () => {
+		const settings = [primary, ...report.informationalRuns].map((run) => [
+			run?.lookbacks,
+			run?.fixedUniverse && run.fixedUniverse.toSorted(),
+			run?.orderMinimum,
+		]);
+		const all = [5, 10, 20, 30, 60, 90, 150, 250, 360];
+		const coins = ["BTC-USDT", "ETH-USDT", "GONE-USDT", "SOL-USDT", "THIN-USDT"];
+		expect(settings).toEqual([
+			[all, null, "5"],
+			[[20, 30, 60, 90, 150, 250, 360], null, "5"],
+			[all, coins, "5"],
+			[all, null, "0"],
+		]);
+	});
+
+	it("have no change that waits for a minimum when there is none", () => {
+		const run = report.informationalRuns.find(({ variant }) => variant === "no-order-minimum");
+		expect(primary?.result.changesDelayedByMinimum).toBeGreaterThan(0);
+		expect(run?.result.changesDelayedByMinimum).toBe(0);
 	});
 });
 
