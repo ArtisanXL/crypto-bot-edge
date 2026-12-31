@@ -38,6 +38,10 @@ _Avoid_: Bar, current candle
 One decision, for one closed candle, together with the orders planned from it. A flatten is also a cycle.
 _Avoid_: Run, rebalance job
 
+**Frozen instrument**:
+An instrument whose newest closed candle is missing. Its position is kept and it gets no orders, while the others are decided as usual.
+_Avoid_: Paused, skipped
+
 ### Trading
 
 **Trading account**:
@@ -59,6 +63,10 @@ _Avoid_: Exit, sell
 **Unresolved order**:
 An order whose final outcome on the exchange is not known yet.
 _Avoid_: Pending order, failed order
+
+**Dust**:
+A position with a zero target that is too small for the exchange to accept a sell order.
+_Avoid_: Leftover, residue
 
 ### Protecting
 

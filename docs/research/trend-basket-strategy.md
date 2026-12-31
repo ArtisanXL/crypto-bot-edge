@@ -88,7 +88,7 @@ upper[t] = max(C[t-n+1 .. t])
 lower[t] = min(C[t-n+1 .. t])
 mid[t]   = (upper[t] + lower[t]) / 2
 
-if flat and C[t] >= upper[t]:  long, stop[t] = mid[t]
+if flat and C[t] > max(C[t-n+1 .. t-1]):  long, stop[t] = mid[t]
 if long and C[t] < stop[t-1]:  flat
 if long and still held:        stop[t] = max(stop[t-1], mid[t])
 ```
@@ -101,6 +101,7 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 
 | Deviation from the paper | Reason |
 |---|---|
+| Entry strictly above earlier closes, not at or above | They differ only on an exact tie, where a flat price could trigger a buy |
 | Size cap of 100% instead of 200% | No leverage, so it runs on spot |
 | 12 coins instead of 20 | The owner's proposal; fewer small orders |
 
@@ -110,7 +111,7 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 - Take the top 12 by that median volume. With fewer than 12, the unused shares stay in cash; `N` is always 12.
 - Sell a coin that leaves the universe at once, even if its trend continues.
 
-**Resizing.** Trade when a model enters or exits, or when the weight is more than 20% away from target. A zero target always closes the position. For this strategy, the exchange minimum order replaces the engine's floor of 1% of equity; smaller changes accumulate until they reach it.
+**Resizing.** Trade when a model enters or exits, or when the weight is more than 20% away from target. A zero target always closes the position. For this strategy, the exchange minimum order replaces the engine's floor of 1% of equity; smaller changes accumulate until they reach it. A model change that was blocked or expired stays pending until it is traded.
 
 **Cold start.** Rebuild every model from past candles, as if the strategy had always been running, and join trends that are already under way. The same path restores lost state.
 
@@ -144,9 +145,9 @@ Variants 2 and 3 are for information. Any later variant raises the count. Earlie
 
 **Data split.** There is no clean historical holdout. The paper covers data to 19 March 2025, and the owner's earlier test covered the years up to the end of 2026. Report 2021 to March 2025 and April 2025 onward separately; only the second period is after the paper's sample. Paper trading from now on is the only fully unseen test.
 
-**Data.** Daily candles from the [Binance public archive](https://github.com/binance/binance-public-data/), starting early enough to warm up the 360-day model before 2021-01-01. The bot is planned for OKX, so prices and volume ranks are an approximation. Before the first run, check whether the archive holds delisted coins; if it does not, report the result as survivorship-biased. Download outside CI and record a checksum of the data.
+**Data.** Daily candles from the [Binance public archive](https://github.com/binance/binance-public-data/), starting early enough to warm up the 360-day model before 2021-01-01. The bot is planned for OKX, so prices and volume ranks are an approximation. Before the first run, check a committed list of known delisted pairs against the archive. If any is missing, the result cannot be a pass, only inconclusive. Download outside CI and record a checksum of the data.
 
-**Delisted coins.** Assume an exit 10% below the last price. The 10% is an assumption, not a measurement.
+**Delisted coins.** A coin without prices cannot be sold. When its eighth consecutive daily candle is missing, settle it 10% below its last price. The 10% is an assumption, not a measurement.
 
 **Costs.** Charge fee plus half-spread plus slippage on every fill. Run 10, 20 and 40 bps per side. Spot has no funding.
 
@@ -154,7 +155,7 @@ Variants 2 and 3 are for information. Any later variant raises the count. Earlie
 
 **Kill criteria.** Do not move to paper trading if any of these holds for the primary variant at 20 bps per side:
 
-- Maximum drawdown is above 20%.
+- Maximum drawdown is 20% or more.
 - Net Sharpe is not above the volatility-sized basket without a trend filter.
 - The strategy beats fewer than 95% of the random-timing draws over the full period.
 - Net return after March 2025 is worse than the volatility-sized basket *and* drawdown is not smaller.
