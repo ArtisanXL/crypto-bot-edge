@@ -130,10 +130,10 @@ function measureDrawdowns(initialEquity: number, days: ReadonlyArray<DailyRecord
 	let pessimisticDrawdown = 0;
 	for (const { decisionEquity, lowEquity, closeEquity } of days) {
 		peak = Math.max(peak, decisionEquity);
-		maxDrawdown = Math.max(maxDrawdown, 1 - decisionEquity / peak);
-		pessimisticDrawdown = Math.max(pessimisticDrawdown, 1 - lowEquity / peak);
+		maxDrawdown = Math.max(maxDrawdown, (peak - decisionEquity) / peak);
+		pessimisticDrawdown = Math.max(pessimisticDrawdown, (peak - lowEquity) / peak);
 		peak = Math.max(peak, closeEquity);
-		maxDrawdown = Math.max(maxDrawdown, 1 - closeEquity / peak);
+		maxDrawdown = Math.max(maxDrawdown, (peak - closeEquity) / peak);
 	}
 	return { maxDrawdown, pessimisticDrawdown: Math.max(maxDrawdown, pessimisticDrawdown) };
 }

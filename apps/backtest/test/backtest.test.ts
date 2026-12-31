@@ -603,9 +603,9 @@ describe("a backtest on recorded candles", () => {
 		expect(result.maxDrawdown).toBeCloseTo(complete.maxDrawdown, 2);
 	});
 
-	it("refuses data that is not a fixture", async () => {
+	it("refuses real data outside a registered run", async () => {
 		const real: Dataset = { ...fixture, kind: "archive" };
-		await expect(runBacktest(options("0.001", real))).rejects.toThrow("Only fixture datasets");
+		await expect(runBacktest(options("0.001", real))).rejects.toThrow("registered run");
 	});
 
 	it("refuses a dataset with candles out of order or not at midnight", () => {

@@ -7,10 +7,16 @@ import type { Report, RunReport } from "../src/report.ts";
 import { createReport } from "../src/report.ts";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const committed = {
+	commit: "def",
+	isDirty: false,
+	registration: read("../registrations/trend-basket.json"),
+	datasetRecord: null,
+};
 const input = {
 	dataset: datasetSchema.parse(JSON.parse(read("../fixtures/made-up-trends.json"))),
 	datasetSha256: "abc",
-	codeVersion: "def",
+	committed,
 	registration: parseRegistration(read("../registrations/trend-basket.json")),
 	from: Date.UTC(2024, 6, 1),
 	to: Date.UTC(2025, 6, 1),
@@ -242,5 +248,87 @@ describe("two reports on the same input", () => {
 		expect(JSON.stringify(await createReport(short))).toBe(JSON.stringify(report));
 		expect(report.runs.map(({ recent }) => recent)).toEqual([null, null, null, null]);
 		expect(report.runs[0]?.result.tradeCount).toBeGreaterThan(0);
+	});
+});
+
+describe("the verdict", () => {
+	it("ends the report, from the judged run, the late run and the volatility-sized basket", async () => {
+		const report = await fullReport;
+		const { criteria, missingDelistedPairs, outcome } = report.verdict;
+		const [, judged, , delayed] = report.runs;
+		const basket = report.baselines.find(({ baseline }) => baseline === "volatility-basket");
+		expect(Object.keys(report).at(-1)).toBe("verdict");
+		expect(outcome).toBe("fail");
+		expect(missingDelistedPairs).toHaveLength(13);
+		expect(
+			criteria.map(({ criterion, checks }) => [
+				criterion,
+				...checks.map(({ value, threshold }) => [value, threshold]),
+			]),
+		).toEqual([
+			["drawdown", [judged?.result.maxDrawdown, 0.2]],
+			["basket-sharpe", [judged?.result.sharpe, basket?.result.sharpe]],
+			["random-timing", [null, 950]],
+			[
+				"recent-period",
+				[judged?.recent?.netReturn, basket?.recent?.netReturn],
+				[judged?.recent?.maxDrawdown, basket?.recent?.maxDrawdown],
+			],
+			[
+				"profit",
+				[expect.closeTo(Number(judged?.result.finalEquity) - 1000, 1), 0],
+				expect.anything(),
+			],
+			[
+				"delay",
+				[judged?.result.sharpe, 0],
+				[delayed?.result.sharpe, (judged?.result.sharpe ?? 0) / 2],
+			],
+		]);
+	});
+});
+
+describe("a report on real data", () => {
+	const text = JSON.parse(committed.registration);
+	const registrationText = JSON.stringify({
+		...text,
+		period: { ...text.period, firstDay: "2024-07-01", lastDay: "2024-08-09" },
+		criteria: {
+			...text.criteria,
+			recentPeriodFrom: { ...text.criteria.recentPeriodFrom, value: "2024-08-01" },
+		},
+		delistedPairs: parseRegistration(committed.registration).delistedPairs.map((pair) => ({
+			...pair,
+			lastTradingDay: "2024-07-15",
+			tickerReusedOn: null,
+		})),
+	});
+	const real = {
+		...input,
+		dataset: { ...input.dataset, kind: "archive" as const },
+		datasetSha256: "ab".repeat(32),
+		registration: parseRegistration(registrationText),
+		committed: {
+			...committed,
+			registration: registrationText,
+			datasetRecord: JSON.stringify({
+				registration: "trend-basket",
+				sha256: "ab".repeat(32),
+				firstDay: "2024-07-01",
+				lastDay: "2024-08-09",
+			}),
+		},
+		to: input.from + 40 * DAY_MS,
+	};
+
+	it("runs when it matches the committed registration and dataset", async () => {
+		const report = await createReport(real);
+		expect(report).toMatchObject({ data: { kind: "archive" }, codeVersion: "def" });
+	});
+
+	it("is refused when it does not", async () => {
+		await expect(createReport({ ...real, datasetSha256: "abc" })).rejects.toThrow("hash");
+		const dirty = { ...real.committed, isDirty: true };
+		await expect(createReport({ ...real, committed: dirty })).rejects.toThrow("uncommitted");
 	});
 });

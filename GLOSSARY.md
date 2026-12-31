@@ -143,6 +143,18 @@ _Avoid_: Variant, benchmark
 A comparison of the primary variant with versions of itself whose long models are shifted in time, all coins by the same number of days. It shows whether the timing adds anything beyond the exposure.
 _Avoid_: Significance test
 
+**Registration**:
+The committed file that fixes the period, costs, seed and criteria of a backtest before its first run on real prices.
+_Avoid_: Configuration, settings
+
+**Criterion**:
+One registered condition that the primary variant must meet. All criteria must hold for a pass.
+_Avoid_: Kill criterion, target, metric
+
+**Outcome**:
+The one-word end of a backtest report: pass, fail or inconclusive. It is inconclusive when only missing delisted coins stand between the strategy and a pass.
+_Avoid_: Result, which is what one run measured
+
 **Paper**:
 Trading in real time with simulated funds in our own simulator, including fees and slippage.
 _Avoid_: Demo, testnet

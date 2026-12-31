@@ -1,5 +1,6 @@
 import type { Strategy, TradingAccountConfig } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal, parseTradingAccountConfig, utcDay } from "@crypto-bot-edge/core";
+import { findMissingPairs } from "./archive-coverage.ts";
 import type { BacktestResult, Simulation } from "./backtest.ts";
 import { simulate } from "./backtest.ts";
 import type { Baseline } from "./baselines.ts";
@@ -13,6 +14,8 @@ import type { PeriodMetrics } from "./metrics.ts";
 import { dailyReturns, measure } from "./metrics.ts";
 import type { RandomTiming } from "./random-timing.ts";
 import { compareWithRandomTiming } from "./random-timing.ts";
+import type { CommittedRun } from "./registered-run.ts";
+import { checkRegisteredRun } from "./registered-run.ts";
 import type { Registration } from "./registration.ts";
 import { createTimingDays, recordDecisions } from "./timing-days.ts";
 import type { Variant, VariantSettings } from "./variants.ts";
@@ -21,14 +24,16 @@ import {
 	createPrimaryVariant,
 	selectDistinctVariants,
 } from "./variants.ts";
+import type { Verdict } from "./verdict.ts";
+import { judge } from "./verdict.ts";
 
 export interface ReportInput {
 	dataset: Dataset;
 	/** Hash of the dataset file, in hexadecimal. */
 	datasetSha256: string;
-	/** Commit of the code that runs the backtest. */
-	codeVersion: string;
 	registration: Registration;
+	/** The code that runs the backtest, and what real data must match. */
+	committed: CommittedRun;
 	/** UTC epoch ms at 00:00 UTC, inclusive. */
 	from: number;
 	/** UTC epoch ms at 00:00 UTC, exclusive. */
@@ -68,6 +73,7 @@ export interface BaselineReport extends Omit<RunOutcome, "config"> {
 
 export interface Report {
 	data: { kind: Dataset["kind"]; source: string; sha256: string };
+	/** Commit of the code, followed by `-dirty` when files differed from it. */
 	codeVersion: string;
 	registration: string;
 	/** Both days are included, as `YYYY-MM-DD` in UTC. */
@@ -100,6 +106,8 @@ export interface Report {
 	 * information only.
 	 */
 	deflatedSharpe: DeflatedSharpe | null;
+	/** Of the judged run, by the registered criteria. Means nothing for made-up prices. */
+	verdict: Verdict;
 }
 
 /** The account of the registered trend basket. The drawdown limit is off in every backtest. */
@@ -129,7 +137,7 @@ async function runStrategy(
 	{ costPerSide, delayDays, config }: RunSettings,
 ): Promise<{ outcome: RunOutcome; history: Simulation["history"] }> {
 	const { result, history } = await simulate(
-		{ config, dataset, orderMinimum, from, to, delayDays },
+		{ config, dataset, orderMinimum, from, to, delayDays, isRegisteredRun: true },
 		strategy,
 	);
 	const recentFrom = Date.parse(registration.criteria.recentPeriodFrom.value);
@@ -191,11 +199,13 @@ async function runBaselines(
  * Runs the primary variant at every registered cost, and once more at the deciding cost with all
  * targets one day late. Compares the run at the deciding cost with random timing. Then runs each
  * informational variant and each baseline at the deciding cost, and states how much luck could
- * explain the judged run.
- * The same input always gives the same report.
+ * explain the judged run, and ends in the verdict on it.
+ * The same input always gives the same report. Throws before any run when real data does not match
+ * the committed registration and dataset record.
  */
 export async function createReport(input: ReportInput): Promise<Report> {
-	const { dataset, registration, from, to } = input;
+	checkRegisteredRun(input);
+	const { dataset, registration, committed, from, to } = input;
 	const { deciding, informational } = registration.costPerSide;
 	const primary = createPrimaryVariant(registration);
 	const { report: judged, returns, randomTiming } = await runJudged(input, primary);
@@ -218,7 +228,7 @@ export async function createReport(input: ReportInput): Promise<Report> {
 	}
 	return {
 		data: { kind: dataset.kind, source: dataset.source, sha256: input.datasetSha256 },
-		codeVersion: input.codeVersion,
+		codeVersion: committed.commit + (committed.isDirty ? "-dirty" : ""),
 		registration: registration.id,
 		period: {
 			firstDay: utcDay(from),
@@ -242,6 +252,22 @@ export async function createReport(input: ReportInput): Promise<Report> {
 			returns,
 			distinctVariants.map(({ result }) => result.sharpe),
 			registration.deflatedSharpe,
+		),
+		verdict: judge(
+			{
+				maxDrawdown: judged.result.maxDrawdown,
+				sharpe: judged.result.sharpe,
+				delayedSharpe: delayed.report.result.sharpe,
+				basketSharpe: volatilityBasket.report.result.sharpe,
+				beatenDraws: randomTiming?.beaten ?? null,
+				recent: judged.recent,
+				basketRecent: volatilityBasket.report.recent,
+				instrumentProfits: Object.values(judged.result.byInstrument).map(
+					({ netProfit }) => netProfit,
+				),
+			},
+			registration.criteria,
+			findMissingPairs(dataset, registration.delistedPairs),
 		),
 	};
 }

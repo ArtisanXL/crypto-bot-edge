@@ -1,6 +1,7 @@
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
 import { parseCandles, readZippedText } from "./archive.ts";
 import type { TradingDay } from "./archive.ts";
+import type { Dataset } from "./dataset.ts";
 import type { Registration } from "./registration.ts";
 
 type DelistedPair = Registration["delistedPairs"][number];
@@ -55,6 +56,27 @@ export function describeCoverage(
 		lastDay: utcDay(last),
 		gaps: findMissingDays(traded),
 	};
+}
+
+/** An id such as `ABC-USDT` or `ABC-USDT:2022-05-31` belongs to the symbol `ABCUSDT`. */
+function symbolOf(instrumentId: string): string {
+	return (instrumentId.split(":")[0] ?? "").replace("-", "");
+}
+
+/**
+ * Symbols of the registered pairs that a dataset lacks or that end early in it. All instruments of
+ * a pair count, because a long gap splits it into several.
+ */
+export function findMissingPairs(
+	{ instruments }: Pick<Dataset, "instruments">,
+	pairs: ReadonlyArray<DelistedPair>,
+): Array<string> {
+	return pairs.flatMap((pair) => {
+		const days = instruments
+			.filter(({ id }) => symbolOf(id) === pair.symbol)
+			.flatMap(({ candles }) => candles.map(([openTime]) => ({ openTime, trades: 1 })));
+		return describeCoverage(pair, days).status === "present" ? [] : [pair.symbol];
+	});
 }
 
 /** Months from `first` to `last`, both included, as `YYYY-MM`. */

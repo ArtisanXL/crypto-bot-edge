@@ -45,6 +45,11 @@ export interface BacktestOptions {
 	 * only cash until the first late target. Defaults to 0.
 	 */
 	delayDays?: number;
+	/**
+	 * Set only after `checkRegisteredRun` accepted the run. Without it, real data is refused.
+	 * Defaults to false.
+	 */
+	isRegisteredRun?: boolean;
 }
 
 /** What one instrument contributed. Amounts are in the quote asset. */
@@ -154,16 +159,15 @@ function measureInstruments(
  * Runs the same engine as the bot against a simulated clock. Each day it decides and fills at
  * 00:35 UTC, and only values the account at 23:59 UTC. Before a decision, instruments that have
  * been without a candle for too long to return leave the universe, and the exchange settles
- * positions in them. Refuses real data: no run on it may
- * happen before the registered criteria can be checked.
+ * positions in them. Refuses real data outside a registered run.
  */
 export async function simulate(
 	options: BacktestOptions,
 	strategy: Strategy = createStrategy(options.config.strategy),
 ): Promise<Simulation> {
-	const { config, dataset, from, to, delayDays = 0 } = options;
-	if (dataset.kind !== "fixture") {
-		throw new Error("Only fixture datasets can be backtested until registered runs exist");
+	const { config, dataset, from, to, delayDays = 0, isRegisteredRun = false } = options;
+	if (dataset.kind !== "fixture" && !isRegisteredRun) {
+		throw new Error("Real data can only be backtested in a registered run");
 	}
 	if (from % DAY_MS !== 0 || to % DAY_MS !== 0 || to - from < 2 * DAY_MS) {
 		throw new Error("A backtest needs at least two whole UTC days");
