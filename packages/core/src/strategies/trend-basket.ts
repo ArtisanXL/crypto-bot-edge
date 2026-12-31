@@ -2,11 +2,11 @@ import { z } from "zod";
 import type { Candle } from "../market.ts";
 import type { Strategy } from "../strategy.ts";
 import { DAY_MS } from "../time.ts";
+import type { UniverseDeclaration } from "../universe.ts";
 import { TREND_BASKET_UNIVERSE_RULE } from "../universe.ts";
 
 /** Window of each trend model, in available daily closes, the newest included. */
-const LOOKBACKS = [5, 10, 20, 30, 60, 90, 150, 250, 360];
-const LONGEST_LOOKBACK = Math.max(...LOOKBACKS);
+export const TREND_BASKET_LOOKBACKS: ReadonlyArray<number> = [5, 10, 20, 30, 60, 90, 150, 250, 360];
 /** Annualized volatility up to which a coin gets its full share. */
 const VOLATILITY_TARGET = 0.25;
 /** Number of daily returns that the volatility covers. */
@@ -20,11 +20,18 @@ const instrumentStateSchema = z.strictObject({
 	/** Open time of the newest candle that the stops include, UTC epoch ms. */
 	lastOpenTime: z.int(),
 	/** Trailing stop of each trend model in the order of the lookbacks, or null while it is flat. */
-	stops: z.array(z.number().nullable()).length(LOOKBACKS.length),
+	stops: z.array(z.number().nullable()),
 });
-const stateSchema = z.record(z.string(), instrumentStateSchema);
 
 type InstrumentState = z.output<typeof instrumentStateSchema>;
+
+/** Choices for backtest variants. A trading account always uses the defaults. */
+export interface TrendBasketOptions {
+	/** Window of each trend model, in available daily closes. Defaults to `TREND_BASKET_LOOKBACKS`. */
+	lookbacks?: ReadonlyArray<number>;
+	/** Defaults to the monthly rule. */
+	universe?: UniverseDeclaration;
+}
 
 /** Drops everything before the newest gap that is too long to bridge. */
 function connectedCandles(candles: ReadonlyArray<Candle>): ReadonlyArray<Candle> {
@@ -52,16 +59,17 @@ function nextStop(stop: number | null, window: ReadonlyArray<number>): number | 
 function replay(
 	candles: ReadonlyArray<Candle>,
 	previous: InstrumentState | undefined,
+	lookbacks: ReadonlyArray<number>,
 ): InstrumentState {
 	const closes = candles.map(({ close }) => close);
 	let { lastOpenTime, stops } = previous ?? {
 		lastOpenTime: -Infinity,
-		stops: LOOKBACKS.map(() => null),
+		stops: lookbacks.map(() => null),
 	};
 	for (const [index, { openTime }] of candles.entries()) {
 		if (openTime > lastOpenTime) {
 			const end = index + 1;
-			stops = LOOKBACKS.map((lookback, model) => {
+			stops = lookbacks.map((lookback, model) => {
 				const stop = stops[model] ?? null;
 				return end < lookback ? stop : nextStop(stop, closes.slice(end - lookback, end));
 			});
@@ -91,28 +99,39 @@ function countLongModels({ stops }: InstrumentState): number {
 }
 
 /**
- * Holds each coin of a monthly universe while its trend models are long. A model enters when a
+ * Holds each coin of its universe while its trend models are long. A model enters when a
  * close is above every earlier close in its window, and exits when a close is below its trailing
  * stop of the day before. The stop follows the midpoint of the highest and lowest close upwards.
  *
  * The weight of a coin is
- * `(1 / 12) * (long models / 9) * min(0.25 / volatility, 1)`, however many coins are held.
+ * `(1 / 12) * (long models / all models) * min(0.25 / volatility, 1)`, however many coins are held.
  * A coin has no weight while it has too few closes for a volatility.
  */
-export function createTrendBasketStrategy(): Strategy {
+export function createTrendBasketStrategy({
+	lookbacks = TREND_BASKET_LOOKBACKS,
+	universe: declaration = { kind: "monthly", rule: TREND_BASKET_UNIVERSE_RULE },
+}: TrendBasketOptions = {}): Strategy {
+	if (lookbacks.length === 0 || !lookbacks.every((days) => Number.isInteger(days) && days > 1)) {
+		throw new Error("A trend basket needs lookbacks of at least two whole days");
+	}
+	const historyLength = Math.max(...lookbacks, VOLATILITY_DAYS + 1);
+	const stateSchema = z.record(
+		z.string(),
+		instrumentStateSchema.refine(({ stops }) => stops.length === lookbacks.length),
+	);
 	return {
 		id: "trend-basket",
 		version: "1",
 		parameters: {
 			basketSize: BASKET_SIZE,
-			lookbacks: LOOKBACKS,
+			lookbacks: [...lookbacks],
 			maxMissingDays: MAX_MISSING_DAYS,
 			volatilityDays: VOLATILITY_DAYS,
 			volatilityTarget: VOLATILITY_TARGET,
 		},
 		interval: "1d",
-		universe: { kind: "monthly", rule: TREND_BASKET_UNIVERSE_RULE },
-		history: { withState: LONGEST_LOOKBACK, withoutState: 2 * LONGEST_LOOKBACK },
+		universe: declaration,
+		history: { withState: historyLength, withoutState: 2 * historyLength },
 		decide: ({ universe, candles, state }) => {
 			const previousStates = new Map(Object.entries(stateSchema.parse(state ?? {})));
 			const states = new Map<string, InstrumentState>();
@@ -125,7 +144,7 @@ export function createTrendBasketStrategy(): Strategy {
 				const isStateConnected =
 					first === undefined || (previous && previous.lastOpenTime >= first.openTime);
 				const usable = isStateConnected ? previous : undefined;
-				const current = first ? replay(connected, usable) : usable;
+				const current = first ? replay(connected, usable, lookbacks) : usable;
 				const longModels = current ? countLongModels(current) : 0;
 				longModelCounts.set(instrumentId, longModels);
 				if (current) {
@@ -133,7 +152,7 @@ export function createTrendBasketStrategy(): Strategy {
 				}
 				const volatility = annualizedVolatility(connected);
 				if (longModels > 0 && volatility !== null) {
-					const share = longModels / LOOKBACKS.length / BASKET_SIZE;
+					const share = longModels / lookbacks.length / BASKET_SIZE;
 					targets.set(instrumentId, share * Math.min(VOLATILITY_TARGET / volatility, 1));
 				}
 			}

@@ -131,6 +131,10 @@ _Avoid_: Stop loss (when it means the daily loss limit)
 **Backtest**:
 A strategy run over recorded prices with a simulated clock.
 
+**Variant**:
+A version of a strategy, or of the settings it runs with, that a backtest runs next to the others. The primary variant alone decides the outcome, and the informational ones only add context.
+_Avoid_: Baseline, which is a different strategy to compare with
+
 **Paper**:
 Trading in real time with simulated funds in our own simulator, including fees and slippage.
 _Avoid_: Demo, testnet

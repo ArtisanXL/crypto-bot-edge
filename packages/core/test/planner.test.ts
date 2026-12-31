@@ -232,6 +232,7 @@ describe("planTrades", () => {
 		expect(belowMinimum(4.999, "0")).toEqual(["BTC"]);
 		expect(belowMinimum(3.5, "6")).toEqual(["BTC"]);
 		expect(belowMinimum(0, "4.999")).toEqual(["BTC"]);
+		expect(belowMinimum(0, "10")).toEqual([]);
 		expect(belowMinimum(5, "0")).toEqual([]);
 		expect(belowMinimum(3.3, "9.8")).toEqual([]);
 		expect(belowMinimum(6, "6")).toEqual([]);

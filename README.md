@@ -29,7 +29,7 @@ pnpm backtest
 
 The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
-The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
+The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds the primary variant: one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
 
 | Field | Meaning |
 |---|---|
@@ -42,6 +42,16 @@ The starting cash, costs and order minimum come from the [run registration](apps
 | `changesDelayedByMinimum` | Changes in the number of long models that had to wait for the order minimum. A wait counts once per coin, however many days it lasts. |
 | `frozenDays`, `haltedDays` | Days without the newest candle, and days without a possible trade, summed over coins |
 | `byYear`, `byInstrument`, `recent` | Results by year, by coin, and from 2025-04-01. Each year and `recent` start with their own equity and peak. |
+
+`informationalRuns` holds three more runs at 20 bps. Each differs from the primary in one setting, shown in `lookbacks`, `fixedUniverse` and `orderMinimum`, and none of them affects the outcome:
+
+| `variant` | Difference |
+|---|---|
+| `long-lookbacks` | Only the seven lookbacks of 20 days and longer. Each long model is worth a seventh of the coin's share instead of a ninth. |
+| `fixed-universe` | The 12 largest eligible coins at the start of the first month, chosen by the monthly rule and never reselected. For the registered period that is 2021-01-01. |
+| `no-order-minimum` | No smallest order value. The lot size still applies. |
+
+`variantsTried` is 3: the primary, the long lookbacks and the fixed universe. Costs, the delay and the order minimum are not strategy rules, so they do not count.
 
 The report has no comparison with a benchmark yet.
 
