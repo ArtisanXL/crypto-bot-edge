@@ -91,7 +91,7 @@ The versions are correlated, so the count is a fixed hurdle and not a significan
 | `criterion` | Holds when |
 |---|---|
 | `drawdown` | `maxDrawdown` is below 20% |
-| `basket-sharpe` | The Sharpe ratio is above that of the `volatility-basket` baseline |
+| `volatility-basket-sharpe` | The Sharpe ratio is above that of the `volatility-basket` baseline |
 | `random-timing` | At least 950 of the 1,000 shifted versions are beaten |
 | `recent-period` | From 2025-04-01, the net return is at least that of the `volatility-basket` baseline, or the drawdown is smaller |
 | `profit` | The total net profit is above zero, and no coin supplies more than half of it |

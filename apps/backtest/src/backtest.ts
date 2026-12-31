@@ -49,14 +49,14 @@ export interface BacktestOptions {
 	 * Set only after `checkRegisteredRun` accepted the run. Without it, real data is refused.
 	 * Defaults to false.
 	 */
-	isRegisteredRun?: boolean;
+	allowRealData?: boolean;
 }
 
 /** What one instrument contributed. Amounts are in the quote asset. */
 export interface InstrumentResult {
 	/**
 	 * After all costs, with an open position at its last price. The profits of all instruments add
-	 * up to the profit of the account.
+	 * up to the profit of the account. With 8 decimals, because the verdict depends on it.
 	 */
 	netProfit: string;
 	/** Includes the fee of a settlement. */
@@ -146,7 +146,7 @@ function measureInstruments(
 			return [
 				id,
 				{
-					netProfit: netProfit.toFixed(2),
+					netProfit: netProfit.toFixed(8),
 					fees: own.reduce((sum, { fee }) => sum.plus(fee), ZERO).toFixed(2),
 					tradeCount: own.filter(({ isSettlement }) => !isSettlement).length,
 				},
@@ -165,8 +165,8 @@ export async function simulate(
 	options: BacktestOptions,
 	strategy: Strategy = createStrategy(options.config.strategy),
 ): Promise<Simulation> {
-	const { config, dataset, from, to, delayDays = 0, isRegisteredRun = false } = options;
-	if (dataset.kind !== "fixture" && !isRegisteredRun) {
+	const { config, dataset, from, to, delayDays = 0, allowRealData = false } = options;
+	if (dataset.kind !== "fixture" && !allowRealData) {
 		throw new Error("Real data can only be backtested in a registered run");
 	}
 	if (from % DAY_MS !== 0 || to % DAY_MS !== 0 || to - from < 2 * DAY_MS) {

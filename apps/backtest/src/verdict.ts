@@ -5,27 +5,27 @@ import type { Registration } from "./registration.ts";
 type RecentResults = Pick<PeriodMetrics, "netReturn" | "maxDrawdown">;
 
 /**
- * What the criteria are checked on. Rates are fractions, and null is a missing value. The basket is
- * the volatility-sized one, and all runs are at the deciding cost.
+ * What the criteria are checked on. Rates are fractions, and null is a missing value. All
+ * runs are at the deciding cost.
  */
 export interface JudgedResults {
 	maxDrawdown: number | null;
 	sharpe: number | null;
 	/** Of the run with every target one day late. */
 	delayedSharpe: number | null;
-	basketSharpe: number | null;
+	volatilityBasketSharpe: number | null;
 	/** Random-timing draws with a lower Sharpe ratio. */
 	beatenDraws: number | null;
 	/** From the registered start of the recent period on, with equity and peak rebased. */
 	recent: RecentResults | null;
-	basketRecent: RecentResults | null;
+	volatilityBasketRecent: RecentResults | null;
 	/** Net profit of every instrument ever traded, as decimal strings in USDT. */
 	instrumentProfits: ReadonlyArray<string>;
 }
 
 export type CriterionName =
 	| "drawdown"
-	| "basket-sharpe"
+	| "volatility-basket-sharpe"
 	| "random-timing"
 	| "recent-period"
 	| "profit"
@@ -115,18 +115,27 @@ export function judge(
 	criteria: Registration["criteria"],
 	missingDelistedPairs: ReadonlyArray<string>,
 ): Verdict {
-	const { maxDrawdown, sharpe, delayedSharpe, basketSharpe, recent, basketRecent } = results;
+	const {
+		maxDrawdown,
+		sharpe,
+		delayedSharpe,
+		volatilityBasketSharpe,
+		recent,
+		volatilityBasketRecent,
+	} = results;
 	const { netProfit, largestShare } = summarizeProfits(results.instrumentProfits);
 	const minDelayedSharpe = sharpe === null ? null : sharpe * criteria.minDelayedSharpeShare.value;
 	const decided = [
 		decide("drawdown", "all", [check("maxDrawdown", maxDrawdown, "<", criteria.maxDrawdown.value)]),
-		decide("basket-sharpe", "all", [check("sharpe", sharpe, ">", basketSharpe)]),
+		decide("volatility-basket-sharpe", "all", [
+			check("sharpe", sharpe, ">", volatilityBasketSharpe),
+		]),
 		decide("random-timing", "all", [
 			check("beatenDraws", results.beatenDraws, ">=", criteria.minBeatenDraws.value),
 		]),
 		decide("recent-period", "any", [
-			check("netReturn", recent?.netReturn, ">=", basketRecent?.netReturn),
-			check("maxDrawdown", recent?.maxDrawdown, "<", basketRecent?.maxDrawdown),
+			check("netReturn", recent?.netReturn, ">=", volatilityBasketRecent?.netReturn),
+			check("maxDrawdown", recent?.maxDrawdown, "<", volatilityBasketRecent?.maxDrawdown),
 		]),
 		decide("profit", "all", [
 			check("netProfit", netProfit, ">", Number(criteria.minNetProfit.value)),

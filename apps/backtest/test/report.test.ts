@@ -267,7 +267,7 @@ describe("the verdict", () => {
 			]),
 		).toEqual([
 			["drawdown", [judged?.result.maxDrawdown, 0.2]],
-			["basket-sharpe", [judged?.result.sharpe, basket?.result.sharpe]],
+			["volatility-basket-sharpe", [judged?.result.sharpe, basket?.result.sharpe]],
 			["random-timing", [null, 950]],
 			[
 				"recent-period",

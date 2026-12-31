@@ -15,10 +15,10 @@ const PASSING: JudgedResults = {
 	maxDrawdown: 0.1,
 	sharpe: 1,
 	delayedSharpe: 0.8,
-	basketSharpe: 0.7,
+	volatilityBasketSharpe: 0.7,
 	beatenDraws: 990,
 	recent: { netReturn: 0.1, maxDrawdown: 0.05 },
-	basketRecent: { netReturn: 0.05, maxDrawdown: 0.1 },
+	volatilityBasketRecent: { netReturn: 0.05, maxDrawdown: 0.1 },
 	instrumentProfits: ["40", "35", "25"],
 };
 
@@ -50,13 +50,16 @@ describe("the drawdown criterion", () => {
 	it("fails at a fall of exactly 20% and holds just above it", () => {
 		expect(failedWith({ maxDrawdown: drawdownOf(1000, 1100, 880) })).toEqual(["drawdown"]);
 		expect(failedWith({ maxDrawdown: drawdownOf(1000, 1100, 881) })).toEqual([]);
+		expect(failedWith({ maxDrawdown: drawdownOf(1000, 1000.25, 800.2) })).toEqual(["drawdown"]);
 	});
 });
 
 describe("the comparison with the volatility-sized basket", () => {
 	it("fails on an equal Sharpe ratio", () => {
-		expect(failedWith({ sharpe: 1, basketSharpe: 1 })).toEqual(["basket-sharpe"]);
-		expect(failedWith({ sharpe: 1.01, basketSharpe: 1 })).toEqual([]);
+		expect(failedWith({ sharpe: 1, volatilityBasketSharpe: 1 })).toEqual([
+			"volatility-basket-sharpe",
+		]);
+		expect(failedWith({ sharpe: 1.01, volatilityBasketSharpe: 1 })).toEqual([]);
 	});
 
 	it.each([
@@ -79,6 +82,7 @@ describe("the random-timing criterion", () => {
 describe("the profit criterion", () => {
 	it.each([
 		["one coin with more than half", ["60", "50", "-10"], ["profit"]],
+		["one coin with barely more than half", ["50.004", "49.996"], ["profit"]],
 		["two coins with half each", ["50", "50"], []],
 		["a total of zero", ["10", "-10"], ["profit"]],
 		["a total loss", ["10", "-30"], ["profit"]],
@@ -96,7 +100,9 @@ describe("the delay criterion", () => {
 
 	it("fails on a Sharpe ratio of zero or less, even when the delayed one is higher", () => {
 		for (const sharpe of [0, -0.5]) {
-			expect(failedWith({ sharpe, delayedSharpe: 1, basketSharpe: -1 })).toEqual(["delay"]);
+			expect(failedWith({ sharpe, delayedSharpe: 1, volatilityBasketSharpe: -1 })).toEqual([
+				"delay",
+			]);
 		}
 	});
 });
@@ -106,9 +112,13 @@ describe("a missing or non-finite value", () => {
 
 	it.each<[string, (value: number | null) => Partial<JudgedResults>, Array<CriterionName>]>([
 		["drawdown", (value) => ({ maxDrawdown: value }), ["drawdown"]],
-		["Sharpe ratio", (value) => ({ sharpe: value }), ["basket-sharpe", "delay"]],
+		["Sharpe ratio", (value) => ({ sharpe: value }), ["volatility-basket-sharpe", "delay"]],
 		["delayed Sharpe ratio", (value) => ({ delayedSharpe: value }), ["delay"]],
-		["basket Sharpe ratio", (value) => ({ basketSharpe: value }), ["basket-sharpe"]],
+		[
+			"basket Sharpe ratio",
+			(value) => ({ volatilityBasketSharpe: value }),
+			["volatility-basket-sharpe"],
+		],
 		["number of beaten draws", (value) => ({ beatenDraws: value }), ["random-timing"]],
 		[
 			"recent return",
@@ -117,7 +127,9 @@ describe("a missing or non-finite value", () => {
 		],
 		[
 			"recent drawdown of the basket",
-			(value) => ({ basketRecent: value === null ? null : { ...recent, maxDrawdown: value } }),
+			(value) => ({
+				volatilityBasketRecent: value === null ? null : { ...recent, maxDrawdown: value },
+			}),
 			["recent-period"],
 		],
 		[
@@ -157,7 +169,7 @@ describe("the outcome", () => {
 				result: "holds",
 			},
 			{
-				criterion: "basket-sharpe",
+				criterion: "volatility-basket-sharpe",
 				needs: "all",
 				checks: [{ measure: "sharpe", value: 1, needed: ">", threshold: 0.7, holds: true }],
 				result: "holds",

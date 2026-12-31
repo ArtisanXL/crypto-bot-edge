@@ -152,7 +152,7 @@ One registered condition that the primary variant must meet. All criteria must h
 _Avoid_: Kill criterion, target, metric
 
 **Outcome**:
-The one-word end of a backtest report: pass, fail or inconclusive. It is inconclusive when only missing delisted coins stand between the strategy and a pass.
+The conclusion of a backtest report: pass, fail or inconclusive. It is inconclusive when only missing delisted coins stand between the strategy and a pass.
 _Avoid_: Result, which is what one run measured
 
 **Paper**:

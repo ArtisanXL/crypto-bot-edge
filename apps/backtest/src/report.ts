@@ -14,7 +14,7 @@ import type { PeriodMetrics } from "./metrics.ts";
 import { dailyReturns, measure } from "./metrics.ts";
 import type { RandomTiming } from "./random-timing.ts";
 import { compareWithRandomTiming } from "./random-timing.ts";
-import type { CommittedRun } from "./registered-run.ts";
+import type { RequestedRun } from "./registered-run.ts";
 import { checkRegisteredRun } from "./registered-run.ts";
 import type { Registration } from "./registration.ts";
 import { createTimingDays, recordDecisions } from "./timing-days.ts";
@@ -27,17 +27,8 @@ import {
 import type { Verdict } from "./verdict.ts";
 import { judge } from "./verdict.ts";
 
-export interface ReportInput {
+export interface ReportInput extends RequestedRun {
 	dataset: Dataset;
-	/** Hash of the dataset file, in hexadecimal. */
-	datasetSha256: string;
-	registration: Registration;
-	/** The code that runs the backtest, and what real data must match. */
-	committed: CommittedRun;
-	/** UTC epoch ms at 00:00 UTC, inclusive. */
-	from: number;
-	/** UTC epoch ms at 00:00 UTC, exclusive. */
-	to: number;
 }
 
 interface RunSettings {
@@ -48,7 +39,7 @@ interface RunSettings {
 	config: TradingAccountConfig;
 }
 
-interface RunOutcome extends RunSettings {
+interface MeasuredRun extends RunSettings {
 	result: BacktestResult;
 	/**
 	 * The part from the registered start of the recent period on, with equity and peak rebased.
@@ -57,11 +48,11 @@ interface RunOutcome extends RunSettings {
 	recent: PeriodMetrics | null;
 }
 
-export interface RunReport extends VariantSettings, RunOutcome {
+export interface RunReport extends VariantSettings, MeasuredRun {
 	variant: Variant["variant"];
 }
 
-export interface BaselineReport extends Omit<RunOutcome, "config"> {
+export interface BaselineReport extends Omit<MeasuredRun, "config"> {
 	baseline: Baseline["baseline"];
 	/** The instruments held, or null when the universe is reselected monthly like the primary's. */
 	fixedUniverse: Baseline["fixedUniverse"];
@@ -135,14 +126,14 @@ async function runStrategy(
 	strategy: Strategy,
 	orderMinimum: string,
 	{ costPerSide, delayDays, config }: RunSettings,
-): Promise<{ outcome: RunOutcome; history: Simulation["history"] }> {
+): Promise<{ measured: MeasuredRun; history: Simulation["history"] }> {
 	const { result, history } = await simulate(
-		{ config, dataset, orderMinimum, from, to, delayDays, isRegisteredRun: true },
+		{ config, dataset, orderMinimum, from, to, delayDays, allowRealData: true },
 		strategy,
 	);
 	const recentFrom = Date.parse(registration.criteria.recentPeriodFrom.value);
 	const recent = measure(history, { from: recentFrom });
-	return { outcome: { costPerSide, delayDays, config, result, recent }, history };
+	return { measured: { costPerSide, delayDays, config, result, recent }, history };
 }
 
 async function runVariant(
@@ -152,8 +143,8 @@ async function runVariant(
 ): Promise<{ report: RunReport; history: Simulation["history"] }> {
 	const config = createTrendBasketConfig(input.registration, costPerSide);
 	const settings = { costPerSide, delayDays, config };
-	const { outcome, history } = await runStrategy(input, strategy, variant.orderMinimum, settings);
-	return { report: { ...variant, ...outcome }, history };
+	const { measured, history } = await runStrategy(input, strategy, variant.orderMinimum, settings);
+	return { report: { ...variant, ...measured }, history };
 }
 
 /** Runs the primary variant as it is judged, and compares it with random timing. */
@@ -187,9 +178,9 @@ async function runBaselines(
 	const runs: Array<{ report: BaselineReport; returns: Array<number> }> = [];
 	for (const { strategy, config, ...baseline } of createBaselines(dataset, primaryConfig, from)) {
 		const settings = { costPerSide, delayDays: 0, config };
-		const { outcome, history } = await runStrategy(input, strategy, orderMinimum, settings);
+		const { measured, history } = await runStrategy(input, strategy, orderMinimum, settings);
 		const { strategy: _, ...account } = config;
-		const report = { ...baseline, orderMinimum, ...outcome, config: account };
+		const report = { ...baseline, orderMinimum, ...measured, config: account };
 		runs.push({ report, returns: dailyReturns(history) });
 	}
 	return runs;
@@ -258,10 +249,10 @@ export async function createReport(input: ReportInput): Promise<Report> {
 				maxDrawdown: judged.result.maxDrawdown,
 				sharpe: judged.result.sharpe,
 				delayedSharpe: delayed.report.result.sharpe,
-				basketSharpe: volatilityBasket.report.result.sharpe,
+				volatilityBasketSharpe: volatilityBasket.report.result.sharpe,
 				beatenDraws: randomTiming?.beaten ?? null,
 				recent: judged.recent,
-				basketRecent: volatilityBasket.report.recent,
+				volatilityBasketRecent: volatilityBasket.report.recent,
 				instrumentProfits: Object.values(judged.result.byInstrument).map(
 					({ netProfit }) => netProfit,
 				),

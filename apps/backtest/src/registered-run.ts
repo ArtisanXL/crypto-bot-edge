@@ -49,6 +49,7 @@ export interface RequestedRun {
 	/** Hash of the dataset file, in hexadecimal. */
 	datasetSha256: string;
 	registration: Registration;
+	/** The code that runs the backtest, and what real data must match. */
 	committed: CommittedRun;
 	/** UTC epoch ms at 00:00 UTC, inclusive. */
 	from: number;

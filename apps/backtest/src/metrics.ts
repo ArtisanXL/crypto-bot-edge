@@ -1,5 +1,5 @@
-import type { Decimal, OrderSide } from "@crypto-bot-edge/core";
-import { utcDay, ZERO } from "@crypto-bot-edge/core";
+import type { OrderSide } from "@crypto-bot-edge/core";
+import { Decimal, utcDay, ZERO } from "@crypto-bot-edge/core";
 
 export const DAYS_PER_YEAR = 365;
 
@@ -124,18 +124,23 @@ export function dailyReturns({
 	return equities.slice(1).map((equity, index) => equity / (equities[index] ?? Number.NaN) - 1);
 }
 
+/** Calculated in decimals, because a fall of exactly the drawdown limit must not round below it. */
 function measureDrawdowns(initialEquity: number, days: ReadonlyArray<DailyRecord>) {
-	let peak = initialEquity;
-	let maxDrawdown = 0;
-	let pessimisticDrawdown = 0;
+	let peak = new Decimal(initialEquity);
+	let maxDrawdown = ZERO;
+	let pessimisticDrawdown = ZERO;
+	const fallTo = (equity: number) => peak.minus(equity).div(peak);
 	for (const { decisionEquity, lowEquity, closeEquity } of days) {
-		peak = Math.max(peak, decisionEquity);
-		maxDrawdown = Math.max(maxDrawdown, (peak - decisionEquity) / peak);
-		pessimisticDrawdown = Math.max(pessimisticDrawdown, (peak - lowEquity) / peak);
-		peak = Math.max(peak, closeEquity);
-		maxDrawdown = Math.max(maxDrawdown, (peak - closeEquity) / peak);
+		peak = Decimal.max(peak, decisionEquity);
+		maxDrawdown = Decimal.max(maxDrawdown, fallTo(decisionEquity));
+		pessimisticDrawdown = Decimal.max(pessimisticDrawdown, fallTo(lowEquity));
+		peak = Decimal.max(peak, closeEquity);
+		maxDrawdown = Decimal.max(maxDrawdown, fallTo(closeEquity));
 	}
-	return { maxDrawdown, pessimisticDrawdown: Math.max(maxDrawdown, pessimisticDrawdown) };
+	return {
+		maxDrawdown: maxDrawdown.toNumber(),
+		pessimisticDrawdown: Decimal.max(maxDrawdown, pessimisticDrawdown).toNumber(),
+	};
 }
 
 /**
