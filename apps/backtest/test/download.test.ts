@@ -152,6 +152,25 @@ describe("a download that fails", () => {
 		expect(existsSync(output())).toBe(false);
 	});
 
+	it("removes an older dataset, so that it cannot pass for the new one", async () => {
+		await download(pairWithGap(1), "2025-01-06");
+		await expect(download(pairWithGap(1), "2025-01-31")).rejects.toThrow("2025-01-31");
+		expect(existsSync(output())).toBe(false);
+	});
+
+	it("names the instruments that stop one day before the last day", async () => {
+		const server = archiveServer([
+			...dailyFiles("ABCUSDT", "2025-01-01", 3),
+			...dailyFiles("LATEUSDT", "2025-01-01", 2),
+			...dailyFiles("OLDUSDT", "2025-01-01", 1),
+		]);
+		expect(await download(server, "2025-01-03")).toMatchObject({
+			instruments: 3,
+			tradedOnLastDay: 1,
+			endedOneDayEarly: ["LATE-USDT"],
+		});
+	});
+
 	it("resumes without repeating finished files and gives the same dataset", async () => {
 		const files = dailyFiles("ABCUSDT", "2025-01-01", 4);
 		const broken = dailyPath("ABCUSDT", "2025-01-03");

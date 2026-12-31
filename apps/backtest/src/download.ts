@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { utcDay } from "@crypto-bot-edge/core";
+import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
 import { toInstruments } from "./archive-dataset.ts";
 import { fetchArchiveFile, listArchive, parseDailyCandles, readZippedText } from "./archive.ts";
 import type { ArchiveCandle } from "./archive.ts";
@@ -33,6 +33,11 @@ export interface DownloadSummary {
 	instruments: number;
 	/** Instruments with a candle on the last day; the others stopped trading earlier. */
 	tradedOnLastDay: number;
+	/**
+	 * Ids of instruments whose last candle is one day before the last day. They were delisted then,
+	 * or the archive had not published their last file yet.
+	 */
+	endedOneDayEarly: Array<string>;
 }
 
 function sha256(content: Uint8Array | string): string {
@@ -84,7 +89,8 @@ async function mapInParallel<T, R>(
 
 /**
  * Downloads the daily spot candles of every USDT pair in the archive, delisted ones included,
- * and writes them as one dataset. Any failure throws before the dataset is written.
+ * and writes them as one dataset. An older dataset is removed first, and any failure throws before
+ * the new one is written.
  */
 export async function downloadDataset(options: DownloadOptions): Promise<DownloadSummary> {
 	const { cacheDirectory, output, lastDay, reusedTickers, request, retryDelayMs } = options;
@@ -133,6 +139,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		return candles.filter(({ openTime }) => utcDay(openTime) <= lastDay);
 	};
 
+	await rm(output, { force: true });
 	const directories = [...(await list("monthly/klines/")), ...(await list("daily/klines/"))];
 	const symbols = [...new Set(directories.map((name) => path.basename(name)))]
 		.filter((symbol) => USDT_PAIR.test(symbol))
@@ -150,9 +157,9 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		source: `Binance public archive, daily spot candles of all USDT pairs up to ${lastDay}`,
 		instruments: instruments.flat(),
 	} satisfies Dataset);
-	const tradedOnLastDay = dataset.instruments.filter(
-		({ candles }) => candles.at(-1)?.[0] === Date.parse(lastDay),
-	).length;
+	const endingOn = (time: number) =>
+		dataset.instruments.flatMap(({ id, candles }) => (candles.at(-1)?.[0] === time ? [id] : []));
+	const tradedOnLastDay = endingOn(Date.parse(lastDay)).length;
 	if (tradedOnLastDay === 0) {
 		throw new Error(`The archive has no candles for ${lastDay} yet`);
 	}
@@ -164,5 +171,6 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		pairs: symbols.length,
 		instruments: dataset.instruments.length,
 		tradedOnLastDay,
+		endedOneDayEarly: endingOn(Date.parse(lastDay) - DAY_MS),
 	};
 }

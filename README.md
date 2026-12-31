@@ -31,7 +31,7 @@ The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees,
 
 ## Download real prices
 
-`pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. It checks every file against its published checksum and stops at the first problem. Run it again to resume: finished files are not downloaded twice. The files stay on your computer and are ignored by git.
+`pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. It checks every file against its published checksum and stops at the first problem. Run it again to resume: finished files are not downloaded twice. A pair that misses more than 7 days, or whose ticker was reused for another coin, becomes two instruments. The archive has no tick and lot sizes, so they are estimated from the decimals of the prices and volumes. The files stay on your computer and are ignored by git.
 
 ## Run the Worker locally
 
