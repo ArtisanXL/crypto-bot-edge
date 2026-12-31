@@ -102,6 +102,17 @@ describe("the weight of a coin", () => {
 		expect(decision.targets.get("A")).toBeCloseTo(weight, 5);
 	});
 
+	it.each([
+		["a tiny price", 1e-9, 2],
+		["a jump by a factor of a million", 1, 1e6],
+	])("stays valid and small after %s", (_, price, jump) => {
+		const closes = [...Array.from({ length: 360 }, () => price), price * jump];
+		const { targets, longModelCounts } = decide({ A: candlesOf(closes) });
+		expect(longModelCounts?.get("A")).toBe(9);
+		expect(targets.get("A")).toBeGreaterThan(0);
+		expect(targets.get("A")).toBeLessThan(1 / 24);
+	});
+
 	it("does not depend on how many coins are held", () => {
 		const rising = candlesOf(risingCloses(361, 0));
 		const falling = candlesOf(risingCloses(361, 0).toReversed());

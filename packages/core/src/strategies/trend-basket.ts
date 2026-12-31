@@ -13,13 +13,8 @@ const VOLATILITY_TARGET = 0.25;
 const VOLATILITY_DAYS = 90;
 /** Largest number of missing days in a row that a history may bridge. */
 const MAX_MISSING_DAYS = 7;
-const PARAMETERS = {
-	basketSize: TREND_BASKET_UNIVERSE_RULE.size,
-	lookbacks: LOOKBACKS,
-	maxMissingDays: MAX_MISSING_DAYS,
-	volatilityDays: VOLATILITY_DAYS,
-	volatilityTarget: VOLATILITY_TARGET,
-};
+/** Divisor of every weight, also when fewer coins are held. */
+const BASKET_SIZE = TREND_BASKET_UNIVERSE_RULE.size;
 
 const instrumentStateSchema = z.strictObject({
 	/** Open time of the newest candle that the stops include, UTC epoch ms. */
@@ -108,7 +103,13 @@ export function createTrendBasketStrategy(): Strategy {
 	return {
 		id: "trend-basket",
 		version: "1",
-		parameters: PARAMETERS,
+		parameters: {
+			basketSize: BASKET_SIZE,
+			lookbacks: LOOKBACKS,
+			maxMissingDays: MAX_MISSING_DAYS,
+			volatilityDays: VOLATILITY_DAYS,
+			volatilityTarget: VOLATILITY_TARGET,
+		},
 		interval: "1d",
 		universe: { kind: "monthly", rule: TREND_BASKET_UNIVERSE_RULE },
 		history: { withState: LONGEST_LOOKBACK, withoutState: 2 * LONGEST_LOOKBACK },
@@ -132,7 +133,7 @@ export function createTrendBasketStrategy(): Strategy {
 				}
 				const volatility = annualizedVolatility(connected);
 				if (longModels > 0 && volatility !== null) {
-					const share = longModels / LOOKBACKS.length / PARAMETERS.basketSize;
+					const share = longModels / LOOKBACKS.length / BASKET_SIZE;
 					targets.set(instrumentId, share * Math.min(VOLATILITY_TARGET / volatility, 1));
 				}
 			}
