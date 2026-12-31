@@ -1,6 +1,6 @@
 # Contributing
 
-Bug reports, fixes, tests, documentation, and well-supported strategy ideas are welcome. One person maintains this project, so reviews can take a while.
+Bug reports, fixes, tests, documentation, and well-supported strategy ideas are welcome. One person maintains this project, so reviews can take a while. Contributions are released under the [MIT license](LICENSE).
 
 ## Before you start
 

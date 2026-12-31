@@ -109,3 +109,7 @@ Project terms are defined in [GLOSSARY.md](GLOSSARY.md).
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, rules, and how to add a strategy. Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)
