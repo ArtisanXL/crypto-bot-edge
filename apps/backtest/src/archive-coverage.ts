@@ -1,0 +1,106 @@
+import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
+import { parseTradingDays, readZippedText } from "./archive.ts";
+import type { TradingDay } from "./archive.ts";
+import type { Registration } from "./registration.ts";
+
+type DelistedPair = Registration["delistedPairs"][number];
+
+export interface PairCoverage {
+	symbol: string;
+	/** `ends-early`: the archive stops more than one day before the registered last trading day. */
+	status: "present" | "absent" | "ends-early" | "error";
+	registeredLastDay: string;
+	/** UTC days with at least one trade, or null when there are none. */
+	firstDay: string | null;
+	lastDay: string | null;
+	/** Runs of days without trades between the first and the last day. */
+	gaps: Array<{ firstMissingDay: string; days: number }>;
+	error: string | null;
+}
+
+/** Compares the days in the archive with the registered last trading day of a pair. */
+export function describeCoverage(
+	pair: DelistedPair,
+	days: ReadonlyArray<TradingDay>,
+): PairCoverage {
+	const end = pair.tickerReusedOn === null ? Infinity : Date.parse(pair.tickerReusedOn);
+	const traded = days
+		.flatMap((day) => (day.trades > 0 && day.openTime < end ? [day.openTime] : []))
+		.toSorted((left, right) => left - right);
+	const first = traded[0];
+	const last = traded.at(-1);
+	const base = { symbol: pair.symbol, registeredLastDay: pair.lastTradingDay, error: null };
+	if (first === undefined || last === undefined) {
+		return { ...base, status: "absent", firstDay: null, lastDay: null, gaps: [] };
+	}
+	const gaps = traded.slice(1).flatMap((time, index) => {
+		const previous = traded[index] ?? time;
+		const missing = (time - previous) / DAY_MS - 1;
+		return missing > 0 ? [{ firstMissingDay: utcDay(previous + DAY_MS), days: missing }] : [];
+	});
+	return {
+		...base,
+		status: last < Date.parse(pair.lastTradingDay) - DAY_MS ? "ends-early" : "present",
+		firstDay: utcDay(first),
+		lastDay: utcDay(last),
+		gaps,
+	};
+}
+
+/** Months from `first` to `last`, both included, as `YYYY-MM`. */
+function monthsBetween(first: string, last: string): Array<string> {
+	const months: Array<string> = [];
+	for (let time = Date.parse(`${first.slice(0, 7)}-01`); utcDay(time) <= last;) {
+		months.push(utcDay(time).slice(0, 7));
+		const date = new Date(time);
+		time = Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1);
+	}
+	return months;
+}
+
+function daysOfMonth(month: string): Array<string> {
+	const first = Date.parse(`${month}-01`);
+	return Array.from({ length: 31 }, (_, index) => utcDay(first + index * DAY_MS)).filter((day) =>
+		day.startsWith(month),
+	);
+}
+
+/**
+ * Checks one delisted pair against the archive, from the first registered day to its last month.
+ * The daily files are used when the monthly file of the last month does not exist.
+ */
+export async function checkPair(
+	pair: DelistedPair,
+	firstDay: string,
+	getFile: (path: string) => Promise<Uint8Array | null>,
+): Promise<PairCoverage> {
+	const { symbol, lastTradingDay } = pair;
+	const read = async (kind: "monthly" | "daily", date: string) => {
+		const file = await getFile(`${kind}/klines/${symbol}/1d/${symbol}-1d-${date}.zip`);
+		return file && parseTradingDays(readZippedText(file));
+	};
+	try {
+		const days: Array<TradingDay> = [];
+		for (const month of monthsBetween(firstDay, lastTradingDay)) {
+			const monthly = await read("monthly", month);
+			if (monthly) {
+				days.push(...monthly);
+			} else if (lastTradingDay.startsWith(month)) {
+				for (const day of daysOfMonth(month)) {
+					days.push(...((await read("daily", day)) ?? []));
+				}
+			}
+		}
+		return describeCoverage(pair, days);
+	} catch (error) {
+		return {
+			symbol,
+			status: "error",
+			registeredLastDay: lastTradingDay,
+			firstDay: null,
+			lastDay: null,
+			gaps: [],
+			error: String(error),
+		};
+	}
+}
