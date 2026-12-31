@@ -23,7 +23,7 @@ import {
 } from "@crypto-bot-edge/exchanges";
 import { z } from "zod";
 import type { Dataset } from "./dataset.ts";
-import { createUniverseSource, toRecordedInstruments } from "./dataset.ts";
+import { listCandidates, toRecordedInstruments } from "./dataset.ts";
 
 export interface BacktestOptions {
 	config: TradingAccountConfig;
@@ -135,7 +135,9 @@ export async function simulate(
 		exchange,
 		store,
 		clock,
-		universeSource: createUniverseSource(dataset),
+		universeSource: {
+			getCandidates: async (monthStart) => listCandidates(dataset.instruments, monthStart),
+		},
 		enforceDrawdownLimit: false,
 	});
 

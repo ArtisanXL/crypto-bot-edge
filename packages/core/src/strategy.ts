@@ -15,7 +15,7 @@ export interface StrategyInput {
 	candleOpenTime: number;
 	/**
 	 * Ids of all instruments that the strategy may hold now, frozen ones included and delisted ones
-	 * left out. State of any other instrument must be dropped.
+	 * left out. An instrument that left and enters again must start without its old state.
 	 */
 	universe: ReadonlyArray<string>;
 	/**

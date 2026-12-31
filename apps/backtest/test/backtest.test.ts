@@ -247,7 +247,7 @@ function monthlyOptions(missing: ReadonlyArray<number>) {
 }
 
 describe("a monthly universe in a backtest", () => {
-	/** Selects the two coins with the highest volume, whatever their age. */
+	/** Selects the two instruments with the highest volume, whatever their age. */
 	const holdsSelection: Strategy = {
 		...followsYesterday,
 		universe: {
@@ -264,13 +264,13 @@ describe("a monthly universe in a backtest", () => {
 		decide: ({ universe }) => ({ targets: new Map(universe.map((id) => [id, 0.2])), state: null }),
 	};
 
-	it("holds the coins that had the highest volume before the month", async () => {
+	it("holds the instruments that had the highest volume before the month", async () => {
 		const { cycles } = await simulate(monthlyOptions([]), holdsSelection);
 		expect(cycles).toHaveLength(14);
 		expect(Object.keys(cycles[0]?.targets ?? {})).toEqual(["NEXT-USDT", "GONE-USDT"]);
 	});
 
-	it("leaves the slot of a settled coin empty and keeps trading the other", async () => {
+	it("leaves the slot of a settled instrument empty and keeps trading the other", async () => {
 		const options = monthlyOptions(daysFrom(16, 14));
 		const { cycles, settlements } = await simulate(options, holdsSelection);
 		expect(settlements.map(({ instrumentId }) => instrumentId)).toEqual(["GONE-USDT"]);
@@ -280,7 +280,7 @@ describe("a monthly universe in a backtest", () => {
 });
 
 describe("a fixed universe in a backtest", () => {
-	it("is still decided after most of its coins are delisted, held or not", async () => {
+	it("is still decided after most of its instruments are delisted, held or not", async () => {
 		const base = haltedOptions(25, daysFrom(5, 25));
 		const [gone, kept] = base.dataset.instruments;
 		const ids = ["GONE-USDT", "FLAT-USDT", "LATE-USDT"];

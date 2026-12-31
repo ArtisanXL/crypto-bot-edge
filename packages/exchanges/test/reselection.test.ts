@@ -248,13 +248,26 @@ describe("reselection on the first of a month", () => {
 	});
 
 	it("does not save the universe while most of its candles are missing", async () => {
-		const { store, tickAt, orders } = setUp({
+		const { store, tickAt, orders, eventsOf } = setUp({
 			noCandles: { "B-USDT": [Date.UTC(2026, 0, 31)], "C-USDT": [Date.UTC(2026, 0, 31)] },
 		});
 		await tickAt(at(1, 1));
 		await tickAt(at(2, 1));
 		expect(store.getUniverse()?.instrumentIds).toEqual(["A-USDT", "B-USDT"]);
 		expect(orders()).toEqual(BUY_A_AND_B);
+		expect(eventsOf("universe-reselected")).toHaveLength(1);
+	});
+
+	it("records a failure also when the decision is postponed", async () => {
+		const lostDay = [Date.UTC(2026, 0, 31)];
+		const { source, tickAt, eventsOf } = setUp({
+			noCandles: { "A-USDT": lostDay, "B-USDT": lostDay },
+		});
+		await tickAt(at(1, 1));
+		source.failure = new Error("timeout");
+		await tickAt(at(2, 1));
+		expect(eventsOf("decision-postponed")).toHaveLength(1);
+		expect(eventsOf("reselection-failed")).toHaveLength(1);
 	});
 });
 

@@ -1,6 +1,6 @@
 # Reselect the trend basket universe monthly
 
-The trend basket rebuilds its universe every month from the 12 most liquid eligible coins, using only data available at that moment. A fixed list would be simpler and is what the engine supports today, but choosing it now would favor past winners in a backtest, and it would go stale in paper trading.
+The trend basket rebuilds its universe every month from the 12 most liquid eligible coins, using only data available at that moment. A fixed list would be simpler, but choosing it now would favor past winners in a backtest, and it would go stale in paper trading.
 
 ## Consequences
 
@@ -14,6 +14,6 @@ A strategy declares either fixed instruments or a monthly rule. The engine appli
 - A reselection fails when the source fails or returns invalid data, or when the candidate list or the resulting universe is empty or less than half its previous size. The old universe is kept and traded, an event is recorded, and the next cycle retries. A real change of that size is therefore refused too, until the owner looks at the event.
 - An instrument that the exchange calls unknown or suspended is only left out itself.
 - Without any stored universe, a failure records a cycle without orders, so that the retry also waits for the next cycle.
-- A changed rule or exclusion list takes effect at the next monthly reselection.
+- A changed strategy, rule or exclusion list takes effect at the next monthly reselection.
 
 A delisted instrument leaves the universe for good once it is settled, also a fixed one. Its slot stays empty until a later reselection, and it no longer counts as missing data. A coin that is listed again needs a new instrument id.

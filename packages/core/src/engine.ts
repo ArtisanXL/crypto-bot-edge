@@ -61,7 +61,7 @@ interface DecisionUniverse {
 	entrants: ReadonlySet<string>;
 	/** To save with the cycle. Undefined without a successful reselection. */
 	reselected?: UniverseRecord;
-	/** To record once the cycle is saved. */
+	/** To record once the cycle is saved, or a failure also when the decision is postponed. */
 	event?: Pick<AccountEvent, "type" | "data">;
 }
 
@@ -314,15 +314,17 @@ export class AccountEngine {
 		}
 		const lengthMs = intervalMs(strategy.interval);
 		const cycleId = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
-		const { instrumentIds, entrants, reselected, event } = await this.#prepareUniverse(
-			candleOpenTime + lengthMs,
-		);
-		if (!instrumentIds) {
+		const {
+			instrumentIds: universe,
+			entrants,
+			reselected,
+			event,
+		} = await this.#prepareUniverse(candleOpenTime + lengthMs);
+		if (!universe) {
 			this.#saveIdleCycle({ id: cycleId, candleOpenTime, createdAt });
 			this.#recordEvent(event);
 			return;
 		}
-		const universe = instrumentIds;
 		const binding: StrategyBinding = {
 			strategyId: strategy.id,
 			version: strategy.version,
@@ -357,6 +359,9 @@ export class AccountEngine {
 		}
 		if (frozen.size > universe.length / 2) {
 			this.#record("decision-postponed", { candleOpenTime, missing: [...frozen] });
+			if (!reselected) {
+				this.#recordEvent(event);
+			}
 			return;
 		}
 		for (const [instrumentId, series] of candles) {

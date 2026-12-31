@@ -7,7 +7,7 @@ import {
 import { findMissingDays, monthsBetween } from "./archive-coverage.ts";
 import type { MissingDays } from "./archive-coverage.ts";
 import type { Dataset } from "./dataset.ts";
-import { toUniverseCandidates } from "./dataset.ts";
+import { listCandidates } from "./dataset.ts";
 
 type Instruments = Dataset["instruments"];
 
@@ -30,10 +30,10 @@ export interface DayRange {
  * with the last selection when that is later. For Bitcoin it always ends with the period.
  */
 export function findFillRanges(instruments: Instruments, period: DayRange): Map<string, DayRange> {
-	const candidates = toUniverseCandidates(instruments);
 	const lastNeeded = new Map<string, string>();
 	for (const month of monthsBetween(period.firstDay, period.lastDay)) {
 		const monthStart = `${month}-01`;
+		const { candidates } = listCandidates(instruments, Date.parse(monthStart));
 		const { universe } = selectUniverse(candidates, Date.parse(monthStart), RULE);
 		for (const id of universe) {
 			lastNeeded.set(id, monthStart > period.firstDay ? monthStart : period.firstDay);
