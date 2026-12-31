@@ -121,13 +121,13 @@ function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
 		interval,
 		universe,
 		lookback: 1,
-		decide: ({ candles, state }) => {
-			const closes = universe.map((id) => candles.get(id)?.at(-1)?.close ?? Number.NaN);
+		decide: ({ universe: instrumentIds, candles, state }) => {
+			const closes = instrumentIds.map((id) => candles.get(id)?.at(-1)?.close ?? Number.NaN);
 			const entryCloses = Array.isArray(state) ? state.map(Number) : closes;
 			const growth = closes.map((close, index) => close / (entryCloses[index] ?? Number.NaN));
 			const total = growth.reduce((sum, value) => sum + value, 0);
 			return {
-				targets: new Map(universe.map((id, index) => [id, (growth[index] ?? 0) / total])),
+				targets: new Map(instrumentIds.map((id, index) => [id, (growth[index] ?? 0) / total])),
 				state: entryCloses,
 			};
 		},

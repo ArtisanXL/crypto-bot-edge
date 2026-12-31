@@ -10,6 +10,10 @@ export type JsonValue =
 	| { [key: string]: JsonValue };
 
 export interface StrategyInput {
+	/** Open time (UTC epoch ms) of the newest closed candle, the one being decided on. */
+	candleOpenTime: number;
+	/** Ids of the instruments that may be targeted in this decision. */
+	universe: ReadonlyArray<string>;
 	/** Closed candles by instrument id, oldest first, exactly `lookback` per instrument. */
 	candles: ReadonlyMap<string, ReadonlyArray<Candle>>;
 	/** Value returned by the previous decision, or null on the first one. */

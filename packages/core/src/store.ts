@@ -59,7 +59,19 @@ export interface AccountEvent {
 	data: Record<string, JsonValue>;
 }
 
-/** Durable state of one trading account. Every write must be durable once it returns. */
+/** Everything that one cycle changes, saved as a unit. */
+export interface CycleSave {
+	cycle: CycleRecord;
+	/** New orders, and existing orders that the cycle changes. */
+	orders: ReadonlyArray<OrderRecord>;
+	/** Leave undefined to keep the stored state. */
+	strategyState?: JsonValue | undefined;
+}
+
+/**
+ * Durable state of one trading account. Every write must be durable once it returns.
+ * Values are copied, so changing a saved or loaded object never changes the store.
+ */
 export interface AccountStore {
 	getKillSwitch(): KillSwitchState;
 	setKillSwitch(state: KillSwitchState): void;
@@ -68,12 +80,8 @@ export interface AccountStore {
 	getStrategyState(): JsonValue;
 	hasCycle(id: string): boolean;
 	getLatestCycle(): CycleRecord | null;
-	/** Atomically saves the cycle, its orders and, unless undefined, the strategy state. */
-	insertCycle(
-		cycle: CycleRecord,
-		orders: ReadonlyArray<OrderRecord>,
-		strategyState: JsonValue | undefined,
-	): void;
+	/** Saves everything or, when it throws, nothing. Throws when the cycle already exists. */
+	saveCycle(save: CycleSave): void;
 	/** Oldest first. */
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord>;
 	/** Newest first. */
@@ -84,7 +92,7 @@ export interface AccountStore {
 
 const NO_KILL_SWITCH: KillSwitchState = { engaged: false, reason: null, changedAt: null };
 
-/** Volatile store for backtests and tests. */
+/** Volatile store for backtests and tests. Its public fields are for inspection. */
 export class MemoryAccountStore implements AccountStore {
 	readonly events: Array<AccountEvent> = [];
 	readonly cycles = new Map<string, CycleRecord>();
@@ -94,23 +102,23 @@ export class MemoryAccountStore implements AccountStore {
 	#strategyState: JsonValue = null;
 
 	getKillSwitch(): KillSwitchState {
-		return this.#killSwitch;
+		return structuredClone(this.#killSwitch);
 	}
 
 	setKillSwitch(state: KillSwitchState): void {
-		this.#killSwitch = state;
+		this.#killSwitch = structuredClone(state);
 	}
 
 	getRiskDay(): RiskDay | null {
-		return this.#riskDay;
+		return structuredClone(this.#riskDay);
 	}
 
 	setRiskDay(day: RiskDay): void {
-		this.#riskDay = day;
+		this.#riskDay = structuredClone(day);
 	}
 
 	getStrategyState(): JsonValue {
-		return this.#strategyState;
+		return structuredClone(this.#strategyState);
 	}
 
 	hasCycle(id: string): boolean {
@@ -118,14 +126,11 @@ export class MemoryAccountStore implements AccountStore {
 	}
 
 	getLatestCycle(): CycleRecord | null {
-		return [...this.cycles.values()].at(-1) ?? null;
+		return structuredClone([...this.cycles.values()].at(-1) ?? null);
 	}
 
-	insertCycle(
-		cycle: CycleRecord,
-		orders: ReadonlyArray<OrderRecord>,
-		strategyState: JsonValue | undefined,
-	): void {
+	saveCycle(save: CycleSave): void {
+		const { cycle, orders, strategyState } = structuredClone(save);
 		if (this.cycles.has(cycle.id)) {
 			throw new Error(`Cycle ${cycle.id} already exists`);
 		}
@@ -139,18 +144,20 @@ export class MemoryAccountStore implements AccountStore {
 	}
 
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord> {
-		return [...this.orders.values()].filter((order) => statuses.includes(order.status));
+		return structuredClone(
+			[...this.orders.values()].filter((order) => statuses.includes(order.status)),
+		);
 	}
 
 	getRecentOrders(limit: number): Array<OrderRecord> {
-		return [...this.orders.values()].toReversed().slice(0, limit);
+		return structuredClone([...this.orders.values()].toReversed().slice(0, limit));
 	}
 
 	saveOrder(order: OrderRecord): void {
-		this.orders.set(order.clientOrderId, order);
+		this.orders.set(order.clientOrderId, structuredClone(order));
 	}
 
 	appendEvent(event: AccountEvent): void {
-		this.events.push(event);
+		this.events.push(structuredClone(event));
 	}
 }

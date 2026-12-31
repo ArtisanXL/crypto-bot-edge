@@ -2,6 +2,7 @@ import type {
 	AccountEvent,
 	AccountStore,
 	CycleRecord,
+	CycleSave,
 	JsonValue,
 	KillSwitchState,
 	OrderRecord,
@@ -79,11 +80,7 @@ export class SqlAccountStore implements AccountStore {
 		return row ? parseBody<CycleRecord>(row) : null;
 	}
 
-	insertCycle(
-		cycle: CycleRecord,
-		orders: ReadonlyArray<OrderRecord>,
-		strategyState: JsonValue | undefined,
-	): void {
+	saveCycle({ cycle, orders, strategyState }: CycleSave): void {
 		this.#storage.transactionSync(() => {
 			this.#storage.sql.exec(
 				"INSERT INTO cycles (id, body) VALUES (?, ?)",
