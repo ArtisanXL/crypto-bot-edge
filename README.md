@@ -62,12 +62,12 @@ The starting cash, costs and order minimum come from the [run registration](apps
 | `volatility-basket` | The primary without its trend filter: the same monthly universe, volatility sizing and drift band, but always fully long |
 | `single-model` | The primary with only its 20-day lookback |
 
-`randomTiming` tells timing apart from exposure. It moves the daily long shares and costs of the primary at 20 bps by one common number of days for all coins, 1,000 times, and counts the versions with a lower Sharpe ratio. Days that move past the end start over at the beginning. Every day keeps the coins that were selected then, with their own volatility and prices.
+`randomTiming` tells timing apart from exposure. It moves the daily long shares and costs of the primary at 20 bps by one common number of days for all coins, 1,000 times, and counts the versions with a lower Sharpe ratio. Days that move past the end start over at the beginning. Every day keeps the coins that were selected then, with their own volatility and prices. A coin's place in the basket that stays empty for a while moves with its last long share, so a gap in the universe does not weaken the shifted versions.
 
 | Field | Meaning |
 |---|---|
 | `draws`, `beaten` | Shifted versions, and how many of them the strategy beats. A tie does not count. |
-| `simplifiedSharpe` | Of the strategy in the simplified simulator that also scores the shifted versions. It reaches its target weights every day from 00:35 to 00:35 UTC, without an order minimum, drift band or loss limit, and trades a halted coin at its last price. |
+| `simplifiedSharpe` | Of the strategy in the simplified simulator that also scores the shifted versions. It reaches its target weights every day from 00:35 to 00:35 UTC, without an order minimum, drift band or loss limit. It cannot trade a halted coin either, but one that leaves the universe while halted is dropped at its last price. |
 | `engineSharpe`, `sharpeGap` | Of the same run in the engine, and simplified minus engine |
 
 The versions are correlated, so the count is a fixed hurdle and not a significance test. `randomTiming` is `null` when the period is too short for 1,000 different shifts of at least 90 days in both directions, which takes 1,179 days. The made-up prices cover less than that.

@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { createTrendBasketStrategy, DAY_MS, TREND_BASKET_LOOKBACKS } from "@crypto-bot-edge/core";
+import { FILL_OFFSET_MS } from "@crypto-bot-edge/exchanges";
 import { describe, expect, it } from "vite-plus/test";
 import { simulate } from "../src/backtest.ts";
 import type { Dataset } from "../src/dataset.ts";
 import { datasetSchema } from "../src/dataset.ts";
-import { scoreShift } from "../src/random-timing.ts";
+import { createShiftScorer } from "../src/random-timing.ts";
 import { parseRegistration } from "../src/registration.ts";
 import { createTrendBasketConfig } from "../src/report.ts";
 import type { DailyDecision } from "../src/timing-days.ts";
@@ -63,7 +64,9 @@ describe("the days of a run", () => {
 	it("hold exactly the coins that were selected that day, whatever the shift", async () => {
 		const { decisions, timingDays } = await normal;
 		expect(timingDays).toHaveLength(days);
-		const selected = new Map(decisions.map(({ day, coins }) => [day, [...coins.keys()]]));
+		const selected = new Map(
+			decisions.map(({ day, instruments }) => [day, [...instruments.keys()]]),
+		);
 		for (const [index, { slots }] of timingDays.entries()) {
 			const held = slots.flatMap((slot) => (slot ? [slot.instrumentId] : []));
 			expect(held.toSorted()).toEqual(selected.get(from + index * DAY_MS)?.toSorted());
@@ -89,7 +92,7 @@ describe("the days of a run", () => {
 		const bitcoin = trends.instruments.find(({ id }) => id === "BTC-USDT");
 		const fillPrice = (day: number) => {
 			const volumes = (bitcoin?.fillVolumes ?? []).filter(
-				([time]) => time >= day + 5 * 60_000 && time < day + 35 * 60_000,
+				([time]) => time >= day + 5 * 60_000 && time < day + FILL_OFFSET_MS,
 			);
 			const total = (column: 1 | 2) => volumes.reduce((sum, row) => sum + Number(row[column]), 0);
 			return total(2) / total(1);
@@ -113,6 +116,12 @@ describe("the days of a run", () => {
 		expect(find(settledOn - 1)?.priceReturn).toBeCloseTo(-0.1, 12);
 		expect(find(settledOn - 2)?.priceReturn).toBe(0);
 		expect(find(settledOn)).toBeUndefined();
+	});
+
+	it("mark a coin as halted on the days on which the engine could not trade it", async () => {
+		const { result, timingDays } = await normal;
+		const halted = timingDays.flatMap(({ slots }) => slots.filter((slot) => slot?.isHalted));
+		expect(halted).toHaveLength(result.haltedDays);
 	});
 
 	it("keep the last close of a coin that crashes on its last day before it is settled", async () => {
@@ -147,13 +156,15 @@ describe("the days of a run", () => {
 		}, 0);
 		expect(charged).toBeCloseTo(total, 8);
 		const [firstFill] = history.fills;
-		const firstDay = ((firstFill?.time ?? 0) - 35 * 60_000 - from) / DAY_MS;
+		const firstDay = ((firstFill?.time ?? 0) - FILL_OFFSET_MS - from) / DAY_MS;
 		expect(timingDays.findIndex(({ cost }) => cost > 0)).toBe(firstDay);
 	});
 
 	it("give a score close to the engine's when no order minimum delays its trades", async () => {
 		const { result, timingDays } = await run(trends, "0");
-		expect(Math.abs((scoreShift(timingDays, 0) ?? 0) - (result.sharpe ?? 0))).toBeLessThan(0.1);
+		expect(Math.abs((createShiftScorer(timingDays)(0) ?? 0) - (result.sharpe ?? 0))).toBeLessThan(
+			0.1,
+		);
 	});
 });
 

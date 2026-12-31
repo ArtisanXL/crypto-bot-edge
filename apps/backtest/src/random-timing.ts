@@ -2,9 +2,13 @@ import { sharpeRatio } from "./metrics.ts";
 import { createRandom } from "./random.ts";
 import type { Registration } from "./registration.ts";
 
+export type ShiftSettings = Pick<Registration["randomTiming"], "draws" | "minShiftDays">;
+
 /** A coin in its slot on one day. */
 export interface SlotDay {
 	instrumentId: string;
+	/** Whether the coin could not be traded at this day's fill. */
+	isHalted: boolean;
 	/** Long models over all models. */
 	longShare: number;
 	/** Target weight of the coin if all its models were long, as a fraction of equity. */
@@ -37,25 +41,51 @@ const NOTE =
 	"The draws are shifted copies of one strategy and overlap, so they are correlated. The number of beaten draws is a fixed hurdle and gives no significance level.";
 
 /**
- * Sharpe ratio of a simplified account in which every day has the long shares and the cost of the
- * day `shift` days later, starting over after the last day. A share applies to the coin that
- * held the slot on the day itself, at its own weight and return, and to nothing in an empty slot.
- * The account rebalances to its weights every day, without order minimums, drift band or limits.
+ * Long shares by slot and day. While a slot is empty it keeps its last share, and before it was ever
+ * filled it has its first one, so that an empty slot never takes a shifted version out of the market.
  */
-export function scoreShift(days: ReadonlyArray<TimingDay>, shift: number): number | null {
-	return sharpeRatio(
-		days.map(({ slots }, index) => {
-			const source = days[(index + shift) % days.length];
-			return slots.reduce(
-				(total, slot, position) =>
-					total +
-					(slot
-						? (source?.slots[position]?.longShare ?? 0) * slot.fullWeight * slot.priceReturn
-						: 0),
-				-(source?.cost ?? 0),
-			);
-		}),
-	);
+function longSharesBySlot(days: ReadonlyArray<TimingDay>): Array<Array<number>> {
+	const slotCount = Math.max(0, ...days.map(({ slots }) => slots.length));
+	return Array.from({ length: slotCount }, (_, position) => {
+		const first = days.find(({ slots }) => slots[position])?.slots[position];
+		let share = first?.longShare ?? 0;
+		return days.map(({ slots }) => {
+			share = slots[position]?.longShare ?? share;
+			return share;
+		});
+	});
+}
+
+/**
+ * Returns the Sharpe ratio of a simplified account by shift, in whole days from 0. Every day has the
+ * long shares and the cost of the day `shift` days later, starting over after the last day. A share
+ * applies to the coin that holds the slot on the day itself, at its own weight and return.
+ *
+ * The account rebalances to its weights every day, without order minimums, drift band or limits. A
+ * halted coin keeps the weight it had the day before, which is zero for an entrant.
+ */
+export function createShiftScorer(
+	days: ReadonlyArray<TimingDay>,
+): (shift: number) => number | null {
+	const longShares = longSharesBySlot(days);
+	return (shift) => {
+		const returns = days.map((_, index) => -(days[(index + shift) % days.length]?.cost ?? 0));
+		for (const [position, shares] of longShares.entries()) {
+			let heldId: string | undefined;
+			let weight = 0;
+			for (const [index, { slots }] of days.entries()) {
+				const slot = slots[position];
+				if (slot && !slot.isHalted) {
+					weight = (shares[(index + shift) % days.length] ?? 0) * slot.fullWeight;
+				} else if (slot?.instrumentId !== heldId) {
+					weight = 0;
+				}
+				heldId = slot?.instrumentId;
+				returns[index] = (returns[index] ?? 0) + (slot ? weight * slot.priceReturn : 0);
+			}
+		}
+		return sharpeRatio(returns);
+	};
 }
 
 /**
@@ -64,7 +94,7 @@ export function scoreShift(days: ReadonlyArray<TimingDay>, shift: number): numbe
  */
 export function drawShifts(
 	dayCount: number,
-	{ draws, minShiftDays }: Pick<Registration["randomTiming"], "draws" | "minShiftDays">,
+	{ draws, minShiftDays }: ShiftSettings,
 	seed: number,
 ): Array<number> | null {
 	const count = dayCount - 2 * minShiftDays + 1;
@@ -82,7 +112,7 @@ export function drawShifts(
 /** Null when the period is too short for the registered number of draws. */
 export function compareWithRandomTiming(
 	days: ReadonlyArray<TimingDay>,
-	settings: Pick<Registration["randomTiming"], "draws" | "minShiftDays">,
+	settings: ShiftSettings,
 	seed: number,
 	engineSharpe: number | null,
 ): RandomTiming | null {
@@ -90,9 +120,10 @@ export function compareWithRandomTiming(
 	if (!shifts) {
 		return null;
 	}
-	const simplifiedSharpe = scoreShift(days, 0);
+	const scoreShift = createShiftScorer(days);
+	const simplifiedSharpe = scoreShift(0);
 	const beaten = shifts.filter((shift) => {
-		const score = scoreShift(days, shift);
+		const score = scoreShift(shift);
 		return simplifiedSharpe !== null && score !== null && simplifiedSharpe > score;
 	}).length;
 	return {

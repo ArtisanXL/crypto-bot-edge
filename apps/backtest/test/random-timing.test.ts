@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { SlotDay, TimingDay } from "../src/random-timing.ts";
-import { compareWithRandomTiming, drawShifts, scoreShift } from "../src/random-timing.ts";
+import { compareWithRandomTiming, createShiftScorer, drawShifts } from "../src/random-timing.ts";
 
 const settings = { draws: 1000, minShiftDays: 90 };
 
 function slot(longShare: number, fullWeight: number, priceReturn: number): SlotDay {
-	return { instrumentId: "A-USDT", longShare, fullWeight, priceReturn };
+	return { instrumentId: "A-USDT", isHalted: false, longShare, fullWeight, priceReturn };
+}
+
+function scoreShift(days: ReadonlyArray<TimingDay>, shift: number): number | null {
+	return createShiftScorer(days)(shift);
+}
+
+/** Score of an account with exactly these daily returns. */
+function scoreOf(...returns: ReadonlyArray<number>): number | null {
+	return scoreShift(
+		returns.map((value) => ({ slots: [slot(1, 1, value)], cost: 0 })),
+		0,
+	);
 }
 
 describe("the score of a shift", () => {
@@ -23,13 +35,39 @@ describe("the score of a shift", () => {
 	it("moves shares and costs together, but keeps the weights and returns of each day", () => {
 		const days: Array<TimingDay> = [
 			{ slots: [slot(0, 0.5, 0.06), slot(1, 0.5, 0.08)], cost: 0 },
-			{ slots: [slot(1, 0.5, 0.1), null], cost: 0.02 },
+			{ slots: [slot(1, 0.5, 0.1), slot(0, 0.5, 0.3)], cost: 0.02 },
 			{ slots: [slot(0, 0.5, 0.1), slot(0, 0.25, 0.32)], cost: 0.01 },
 		];
 		const returns = [0.01, -0.01, 0.08];
 		const mean = returns.reduce((sum, value) => sum + value, 0) / 3;
 		const variance = returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / 2;
 		expect(scoreShift(days, 1)).toBeCloseTo((mean / Math.sqrt(variance)) * Math.sqrt(365), 10);
+	});
+
+	it("moves the last share of a slot while it is empty, or its first one before it is filled", () => {
+		const days: Array<TimingDay> = [
+			{ slots: [slot(1, 1, 0.01), null], cost: 0 },
+			{ slots: [slot(1, 1, 0.02), slot(0.5, 1, 0.04)], cost: 0 },
+			{ slots: [null, slot(0, 1, 0.08)], cost: 0 },
+		];
+		expect(scoreShift(days, 0)).toBeCloseTo(scoreOf(0.01, 0.04, 0) ?? Number.NaN, 10);
+		expect(scoreShift(days, 1)).toBeCloseTo(scoreOf(0.01, 0.02, 0.04) ?? Number.NaN, 10);
+	});
+
+	it("cannot trade a halted coin, so its weight stays and an entrant is not bought", () => {
+		const halted = (id: string, share: number, priceReturn: number): SlotDay => ({
+			...slot(share, 1, priceReturn),
+			instrumentId: id,
+			isHalted: true,
+		});
+		const days: Array<TimingDay> = [
+			{ slots: [slot(0.5, 1, 0.02)], cost: 0 },
+			{ slots: [halted("A-USDT", 1, 0.2)], cost: 0 },
+			{ slots: [halted("A-USDT", 0, 0.4)], cost: 0 },
+			{ slots: [halted("B-USDT", 1, 0.8)], cost: 0 },
+			{ slots: [halted("B-USDT", 1, 0.8)], cost: 0 },
+		];
+		expect(scoreShift(days, 0)).toBeCloseTo(scoreOf(0.01, 0.1, 0.2, 0, 0) ?? Number.NaN, 10);
 	});
 
 	it("is null when the returns do not vary", () => {
@@ -85,6 +123,13 @@ describe("the comparison with random timing", () => {
 			2,
 		);
 		expect(comparison).toMatchObject({ draws: 1000, beaten: 0 });
+	});
+
+	it("beats no draw either when a slot was empty for some time", () => {
+		const days = makeDays(() => 1).map((day, index) =>
+			index < 400 || index > 1100 ? { ...day, slots: [day.slots[0] ?? null, null] } : day,
+		);
+		expect(compareWithRandomTiming(days, settings, 1, 2)?.beaten).toBe(0);
 	});
 
 	it("beats every draw when the shares foresee each return, and none when they are inverted", () => {
