@@ -8,7 +8,7 @@ import type {
 	OrderReport,
 	Quote,
 } from "@crypto-bot-edge/core";
-import { Decimal, isValidQuote, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
+import { Decimal, expectedFillPrice, isValidQuote, midPrice } from "@crypto-bot-edge/core";
 
 /** Fraction of the last price that a delisted position is settled at. An assumption. */
 export const SETTLEMENT_PRICE_RATE = new Decimal("0.9");
@@ -204,13 +204,7 @@ export class PaperExchange implements Exchange {
 		const ledger = this.#ledger();
 		const position = new Decimal(ledger.positions[order.instrumentId] ?? 0);
 		const isBuy = order.side === "buy";
-		const price = roundToWorseTick(
-			isBuy
-				? quote.ask.times(slippageRate.plus(1))
-				: quote.bid.times(new Decimal(1).minus(slippageRate)),
-			instrument.tickSize,
-			order.side,
-		);
+		const price = expectedFillPrice(quote, order.side, slippageRate, instrument.tickSize);
 		const value = price.times(order.quantity);
 		const fee = value.times(feeRate);
 		const cash = isBuy
