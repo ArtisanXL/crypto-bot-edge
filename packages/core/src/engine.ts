@@ -40,6 +40,11 @@ export interface EngineDependencies {
 	 * not engage the kill switch. Defaults to true.
 	 */
 	enforceDrawdownLimit?: boolean;
+	/**
+	 * Only for backtests: decides on the candle that was the newest closed one this long ago, in
+	 * milliseconds. That delays every target and reselection, but no price or limit. Defaults to 0.
+	 */
+	decisionDelayMs?: number;
 }
 
 interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
@@ -302,13 +307,13 @@ export class AccountEngine {
 	}
 
 	async #decide(): Promise<void> {
-		const { config, strategy, marketData, store, clock } = this.#deps;
+		const { config, strategy, marketData, store, clock, decisionDelayMs = 0 } = this.#deps;
 		const createdAt = clock.now();
-		const candleOpenTime = lastClosedOpenTime(createdAt, strategy.interval);
+		const candleOpenTime = lastClosedOpenTime(createdAt - decisionDelayMs, strategy.interval);
 		const lastDecisionTime = store.getLastDecisionTime();
 		if (
 			lastDecisionTime !== null &&
-			candleOpenTime <= lastClosedOpenTime(lastDecisionTime, strategy.interval)
+			candleOpenTime <= lastClosedOpenTime(lastDecisionTime - decisionDelayMs, strategy.interval)
 		) {
 			return;
 		}
@@ -510,6 +515,9 @@ export class AccountEngine {
 		const freshQuotes = [...view.quotes.values()].filter((quote) =>
 			isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs),
 		);
+		const pending = longModelCounts
+			? findPendingChanges(longModelCounts, executedCounts)
+			: new Set<string>();
 		const plan = planTrades({
 			targets,
 			snapshot: view.snapshot,
@@ -520,7 +528,7 @@ export class AccountEngine {
 			feeRate: config.paper.feeRate,
 			slippageRate: config.paper.slippageRate,
 			cashBuffer: config.execution.cashBuffer,
-			pending: longModelCounts ? findPendingChanges(longModelCounts, executedCounts) : new Set(),
+			pending,
 			...limits,
 		});
 		const knownDust = new Set(store.getLatestCycle()?.dust);
@@ -574,6 +582,7 @@ export class AccountEngine {
 			cycleId: cycle.id,
 			targets: cycle.targets,
 			orderCount: orders.length,
+			changesBelowMinimum: [...plan.belowMinimum].filter((id) => pending.has(id)),
 		});
 		for (const instrumentId of planning.frozen) {
 			this.#record("instrument-frozen", { cycleId: cycle.id, instrumentId });

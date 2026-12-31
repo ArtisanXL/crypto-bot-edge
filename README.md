@@ -27,9 +27,25 @@ pnpm install
 pnpm backtest
 ```
 
-The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. It replays a small file of made-up prices, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
+The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
-A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC. `haltedDays` in the report is the number of halted days, summed over coins.
+The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
+
+| Field | Meaning |
+|---|---|
+| `netReturn`, `cagr`, `sharpe`, `sortino`, `calmar` | After all costs. Ratios use daily returns, a risk-free rate of 0 and 365 days per year. |
+| `maxDrawdown` | Largest fall from a peak, read at 00:35 and 23:59 UTC |
+| `pessimisticDrawdown` | The same, but also with all positions at their daily low at once |
+| `turnover`, `costDrag` | Traded value, and fees plus spread and slippage, per year as fractions of average equity |
+| `tradeCount`, `timeInvested`, `averageExposure` | Filled orders, share of days that end with a position, and average share of equity in positions |
+| `blockedOrders`, `rejectedOrders` | Orders that the risk layer refused or held back until they were outdated, and orders refused by the simulated exchange |
+| `changesDelayedByMinimum` | Changes in the number of long models that had to wait for the order minimum. A wait counts once per coin, however many days it lasts. |
+| `frozenDays`, `haltedDays` | Days without the newest candle, and days without a possible trade, summed over coins |
+| `byYear`, `byInstrument`, `recent` | Results by year, by coin, and from 2025-04-01. Each year and `recent` start with their own equity and peak. |
+
+The report has no comparison with a benchmark yet.
+
+A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 
 ## Download real prices
 
@@ -78,6 +94,8 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxDrawdown` | 20% | Fall in equity from its peak that engages the kill switch until the owner releases it. A higher value is refused. |
 | `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
 | `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
+
+An account with the trend basket strategy (`trend-basket`) must set `maxUnpricedWeight` to 20%, `minTradeWeight` to 0 and `driftBand` to 20%. Any other value, defaults included, is refused.
 
 A position without a fresh price counts toward the limits at its last stored price, however old that price is. Without a stored price, it stops all opening orders. An order that opens a position always needs a fresh price of its own.
 

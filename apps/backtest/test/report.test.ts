@@ -1,0 +1,94 @@
+import { readFileSync } from "node:fs";
+import { DAY_MS } from "@crypto-bot-edge/core";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { datasetSchema } from "../src/dataset.ts";
+import { parseRegistration } from "../src/registration.ts";
+import type { Report } from "../src/report.ts";
+import { createReport } from "../src/report.ts";
+
+const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+const input = {
+	dataset: datasetSchema.parse(JSON.parse(read("../fixtures/made-up-trends.json"))),
+	datasetSha256: "abc",
+	codeVersion: "def",
+	registration: parseRegistration(read("../registrations/trend-basket.json")),
+	from: Date.UTC(2024, 6, 1),
+	to: Date.UTC(2025, 6, 1),
+};
+
+describe("the report on the primary variant", () => {
+	let report: Report;
+	beforeAll(async () => {
+		report = await createReport(input);
+	});
+
+	it("covers three costs per side, and a run with every target one day late", () => {
+		expect(
+			report.runs.map(({ costPerSide, delayDays, config }) => [
+				costPerSide,
+				delayDays,
+				config.paper.feeRate.toString(),
+				config.paper.slippageRate.toString(),
+			]),
+		).toEqual([
+			[0.001, 0, "0.001", "0"],
+			[0.002, 0, "0.001", "0.001"],
+			[0.004, 0, "0.001", "0.003"],
+			[0.002, 1, "0.001", "0.001"],
+		]);
+		const [cheap, deciding, expensive] = report.runs.map(({ result }) => result.netReturn);
+		expect(cheap).toBeGreaterThan(deciding ?? Number.NaN);
+		expect(deciding).toBeGreaterThan(expensive ?? Number.NaN);
+	});
+
+	it("states what is needed to repeat it", () => {
+		expect(report).toMatchObject({
+			data: { kind: "fixture", sha256: "abc" },
+			codeVersion: "def",
+			registration: "trend-basket",
+			period: { firstDay: "2024-07-01", lastDay: "2025-06-30" },
+			seed: 1,
+			orderMinimum: "5",
+			variantsTried: 1,
+			drawdownLimitEnforced: false,
+		});
+		for (const { config } of report.runs) {
+			expect(config.strategy.kind).toBe("trend-basket");
+			expect(config.paper.initialCash.toString()).toBe("1000");
+			expect(config.risk.maxDailyLoss.toString()).toBe("0.03");
+		}
+	});
+
+	it("shows every year, every coin and the recent period", () => {
+		for (const { result, recent } of report.runs) {
+			expect(Object.keys(result.byYear)).toEqual(["2024", "2025"]);
+			expect(recent).toMatchObject({ firstDay: "2025-04-01", lastDay: "2025-06-30" });
+			const coins = Object.values(result.byInstrument);
+			expect(coins).toHaveLength(5);
+			const profit = coins.reduce((sum, { netProfit }) => sum + Number(netProfit), 0);
+			expect(Math.abs(profit - (Number(result.finalEquity) - 1000))).toBeLessThan(0.05);
+			expect(coins.reduce((sum, { tradeCount }) => sum + tradeCount, 0)).toBe(result.tradeCount);
+		}
+	});
+
+	it("counts the days on which a coin was frozen or halted", () => {
+		const days = report.runs.map(({ result }) => [result.frozenDays, result.haltedDays]);
+		expect(days).toEqual([
+			[3 + 7, 4 + 8],
+			[3 + 7, 4 + 8],
+			[3 + 7, 4 + 8],
+			[3 + 6, 4 + 8],
+		]);
+	});
+});
+
+describe("two reports on the same input", () => {
+	const short = { ...input, to: input.from + 40 * DAY_MS };
+
+	it("are the same, and have no recent period when they end before it", async () => {
+		const report = await createReport(short);
+		expect(JSON.stringify(await createReport(short))).toBe(JSON.stringify(report));
+		expect(report.runs.map(({ recent }) => recent)).toEqual([null, null, null, null]);
+		expect(report.runs[0]?.result.tradeCount).toBeGreaterThan(0);
+	});
+});

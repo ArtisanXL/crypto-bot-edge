@@ -75,7 +75,7 @@ This matters only if position size is ever scaled by trend strength. The basket 
 
 ## 4. Candidate specification
 
-Rules follow the paper. Deviations are **ours** and untested. The owner accepted this specification on 2026-12-31. It is not implemented yet.
+Rules follow the paper. Deviations are **ours** and untested. The owner accepted this specification on 2026-12-31. The rules are implemented in `packages/core/src/strategies/trend-basket.ts`. No trading account uses them yet.
 
 **Market.** Spot only, long only, no leverage. Idle cash stays in USDT and earns nothing.
 
@@ -116,7 +116,7 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 
 **Cold start.** Rebuild every model from past candles, as if the strategy had always been running, and join trends that are already under way. The same path restores lost state.
 
-**Missing candles.** Freeze only the affected coin: no opening orders, keep its position, send an alert. The other coins decide as usual.
+**Missing candles.** Freeze only the affected coin: no opening orders, keep its position, send an alert. The other coins decide as usual. An older gap of up to seven days is bridged with the last available closes. After a longer one the coin starts a new history, so its models are flat until their windows are full again, and it gets no weight until 90 daily returns exist. Buys in other coins continue while held coins without a fresh quote are at most 20% of equity.
 
 **Drawdown limit.** When equity falls 20% below its peak, engage the kill switch. Strategy exits continue. Only the owner releases it, and the peak then restarts from current equity.
 

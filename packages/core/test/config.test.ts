@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { parseTradingAccountConfig } from "../src/index.ts";
+import { createStrategy, parseTradingAccountConfig } from "../src/index.ts";
 
 function parseMaxDrawdown(risk: { maxDrawdown?: string }): string {
 	return parseTradingAccountConfig({
@@ -20,5 +20,40 @@ describe("the drawdown limit of a trading account", () => {
 
 	it.each(["0.2001", "1", "0"])("cannot be %s", (maxDrawdown) => {
 		expect(() => parseMaxDrawdown({ maxDrawdown })).toThrow("Expected a value");
+	});
+});
+
+const parseTrendBasket = (
+	execution: { minTradeWeight?: string; driftBand?: string },
+	risk: { maxUnpricedWeight?: string },
+) =>
+	parseTradingAccountConfig({
+		id: "test",
+		mode: "paper",
+		strategy: { kind: "trend-basket" },
+		risk,
+		execution,
+		paper: { initialCash: "1000", feeRate: "0.001", slippageRate: "0.001" },
+	});
+
+describe("a trend basket account", () => {
+	const execution = { minTradeWeight: "0", driftBand: "0.2" };
+	const risk = { maxUnpricedWeight: "0.2" };
+
+	it("creates the strategy", () => {
+		const strategy = createStrategy(parseTrendBasket(execution, risk).strategy);
+		expect(strategy.id).toBe("trend-basket");
+		expect(strategy.universe.kind).toBe("monthly");
+	});
+
+	it.each([
+		["minTradeWeight", { driftBand: "0.2" }, risk],
+		["minTradeWeight", { ...execution, minTradeWeight: "0.001" }, risk],
+		["driftBand", { minTradeWeight: "0" }, risk],
+		["driftBand", { ...execution, driftBand: "0.1" }, risk],
+		["maxUnpricedWeight", execution, {}],
+		["maxUnpricedWeight", execution, { maxUnpricedWeight: "0.3" }],
+	])("is refused with another %s", (name, otherExecution, otherRisk) => {
+		expect(() => parseTrendBasket(otherExecution, otherRisk)).toThrow(name);
 	});
 });

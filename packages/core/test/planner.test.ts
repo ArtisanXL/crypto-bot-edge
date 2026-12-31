@@ -66,6 +66,11 @@ function planAtPriceOne(target: string, position: string) {
 	};
 }
 
+/** Instruments that the minimum of 5 keeps from trading, at a price of 1. */
+function belowMinimum(target: number, position: string, overrides: PlanOverrides = {}) {
+	return [...createPlan(target / 1000, position, { price: "1", ...overrides }).belowMinimum];
+}
+
 /** Plans for an account that holds 0.5 BTC and 2 ETH. */
 function planPair(input: {
 	frozen: Array<string>;
@@ -221,6 +226,16 @@ describe("planTrades", () => {
 
 	it("does not close a position when the reduction itself is below the minimum", () => {
 		expect(planAtPriceOne("3.5", "6")).toEqual({ trades: [], dust: [] });
+	});
+
+	it("reports a change that the exchange minimum prevents", () => {
+		expect(belowMinimum(4.999, "0")).toEqual(["BTC"]);
+		expect(belowMinimum(3.5, "6")).toEqual(["BTC"]);
+		expect(belowMinimum(0, "4.999")).toEqual(["BTC"]);
+		expect(belowMinimum(5, "0")).toEqual([]);
+		expect(belowMinimum(3.3, "9.8")).toEqual([]);
+		expect(belowMinimum(6, "6")).toEqual([]);
+		expect(belowMinimum(7, "6", { driftBand: "0.2" })).toEqual([]);
 	});
 
 	it("reports a position without a target as dust when it cannot be sold", () => {
