@@ -1,0 +1,50 @@
+name: Bug report
+description: Something behaves differently from what the code or docs promise
+labels: [bug, needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: Remove API tokens, exchange keys and account details from everything you paste here.
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include the exact error message or log event, if there is one.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: For a backtest, give the full command, including the seed and dates.
+      placeholder: |
+        1. pnpm backtest --from 2025-01-01 --days 365 --seed 1
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where it happens
+      options:
+        - Backtest
+        - Paper trading Worker
+        - Strategy
+        - Risk layer or order execution
+        - Tooling or documentation
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Commit and Node.js version
+      description: Output of `git rev-parse --short HEAD` and `node --version`.
+    validations:
+      required: true
