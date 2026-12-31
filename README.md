@@ -74,6 +74,9 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxGrossExposure` | 100% | Largest sum of all positions, so no leverage |
 | `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
 | `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
+| `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
+
+A position without a fresh price counts toward the limits at its last stored price, however old that price is. Without a stored price, it stops all opening orders. An order that opens a position always needs a fresh price of its own.
 
 A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position.
 

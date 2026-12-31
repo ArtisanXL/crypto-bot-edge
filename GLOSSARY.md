@@ -82,6 +82,10 @@ _Avoid_: Stop loss
 The largest fall from peak equity allowed before the kill switch engages.
 _Avoid_: Daily loss limit, stop loss
 
+**Maximum unpriced weight**:
+The largest share of equity that may sit in positions without a fresh quote before every opening order is refused.
+_Avoid_: Stale limit
+
 **Kill switch**:
 A state that cancels and blocks opening orders. The owner or the drawdown limit engages it, and only the owner releases it. Positions and protective stops stay in place.
 _Avoid_: Emergency stop, pause

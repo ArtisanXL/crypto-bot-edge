@@ -28,6 +28,7 @@ function context(
 			maxGrossExposure: new Decimal("0.5"),
 			maxDailyLoss: new Decimal("0.03"),
 			maxQuoteAgeMs: 30_000,
+			maxUnpricedWeight: new Decimal(0),
 		},
 		snapshot: {
 			equity: new Decimal(1000),
@@ -41,6 +42,7 @@ function context(
 			["PERP", instrument("PERP", "perpetual")],
 		]),
 		quotes: new Map(["SPOT", "PERP", "A", "B"].map((id) => [id, quote(id)])),
+		lastPrices: new Map(),
 		now: NOW,
 		killSwitchEngaged: false,
 		dailyLossLimitHit: false,
@@ -119,6 +121,91 @@ describe("evaluateOrder", () => {
 		expect(check("buy", Number.NaN, context({}))).toBe("invalid-quantity");
 		const empty = { equity: new Decimal(0), cash: new Decimal(0), positions: new Map() };
 		expect(check("buy", 1, context({}, { snapshot: empty }))).toBe("no-equity");
+	});
+});
+
+describe("holdings without a fresh quote", () => {
+	const STALE = NOW - 30_001;
+
+	function unpricedContext({
+		positions = { A: 2 },
+		maxUnpricedWeight = "0.2",
+		quotes = [quote("SPOT")],
+		lastPrices = { A: 100, B: 100 },
+	}: {
+		positions?: Record<string, number>;
+		maxUnpricedWeight?: string;
+		quotes?: Array<Quote>;
+		lastPrices?: Record<string, number>;
+	} = {}): RiskContext {
+		const base = context(positions);
+		return {
+			...base,
+			limits: { ...base.limits, maxUnpricedWeight: new Decimal(maxUnpricedWeight) },
+			quotes: new Map(quotes.map((entry) => [entry.instrumentId, entry])),
+			lastPrices: new Map(
+				Object.entries(lastPrices).map(([id, price]) => [id, new Decimal(price)]),
+			),
+		};
+	}
+
+	it.each([
+		["missing", [quote("SPOT")]],
+		["stale", [quote("SPOT"), quote("A", STALE)]],
+	])("refuse every opening order at a limit of 0 when the quote is %s", (_name, quotes) => {
+		const options = { positions: { A: 0.001 }, maxUnpricedWeight: "0", quotes };
+		expect(check("buy", 1, unpricedContext(options))).toBe("stale-quote");
+	});
+
+	it("allow opening orders at exactly the limit and refuse them just above it", () => {
+		expect(check("buy", 1, unpricedContext({ positions: { A: 2 } }))).toBe("approved");
+		expect(check("buy", 1, unpricedContext({ positions: { A: 2.001 } }))).toBe("stale-quote");
+	});
+
+	it("count together, by absolute size", () => {
+		expect(check("buy", 1, unpricedContext({ positions: { A: 1, B: -1 } }))).toBe("approved");
+		expect(check("buy", 1, unpricedContext({ positions: { A: 1, B: -1.001 } }))).toBe(
+			"stale-quote",
+		);
+	});
+
+	it.each([
+		["missing", []],
+		["stale", [quote("SPOT", STALE)]],
+	])("never excuse the ordered instrument when its own quote is %s", (_name, quotes) => {
+		const options = { maxUnpricedWeight: "1", quotes, lastPrices: { SPOT: 100 } };
+		expect(check("buy", 1, unpricedContext({ ...options, positions: {} }))).toBe("stale-quote");
+		expect(check("buy", 1, unpricedContext({ ...options, positions: { SPOT: 0.5 } }))).toBe(
+			"stale-quote",
+		);
+	});
+
+	it.each([
+		["no", {}],
+		["a zero", { A: 0 }],
+	])("refuse every opening order with %s stored price", (_name, lastPrices) => {
+		const options = { positions: { A: 0.001 }, maxUnpricedWeight: "1", lastPrices };
+		expect(check("buy", 1, unpricedContext(options))).toBe("stale-quote");
+	});
+
+	it("count toward the maximum gross exposure at their last price", () => {
+		const options = {
+			positions: { A: 2, PERP: -2 },
+			quotes: [quote("SPOT"), quote("PERP")],
+			lastPrices: { A: 50 },
+		};
+		expect(check("buy", 2, unpricedContext(options))).toBe("approved");
+		expect(check("buy", 1, unpricedContext({ ...options, lastPrices: { A: 100 } }))).toBe(
+			"approved",
+		);
+		expect(check("buy", 1.001, unpricedContext({ ...options, lastPrices: { A: 100 } }))).toBe(
+			"max-gross-exposure",
+		);
+	});
+
+	it("never block a reducing order", () => {
+		const options = { positions: { SPOT: 5, A: 9 }, quotes: [], lastPrices: {} };
+		expect(check("sell", 5, unpricedContext(options))).toBe("approved");
 	});
 });
 

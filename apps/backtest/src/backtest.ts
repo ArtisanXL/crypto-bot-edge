@@ -199,6 +199,7 @@ export async function runBuyAndHold(options: BacktestOptions): Promise<BacktestR
 		maxPositionWeight: unlimited,
 		maxGrossExposure: unlimited,
 		maxDailyLoss: unlimited,
+		maxUnpricedWeight: unlimited,
 	};
 	const { result } = await simulate(
 		{ ...options, config: { ...config, risk } },
