@@ -3,6 +3,9 @@ import { crc32, inflateRawSync } from "node:zlib";
 import { DAY_MS } from "@crypto-bot-edge/core";
 
 const BASE_URL = "https://data.binance.vision/data/spot";
+/** The storage bucket behind the archive, which can list its files. */
+const LIST_URL = "https://s3-ap-northeast-1.amazonaws.com/data.binance.vision";
+const LIST_ROOT = "data/spot/";
 const MAX_ATTEMPTS = 5;
 const TIMEOUT_MS = 30_000;
 const END_OF_DIRECTORY = 0x06_05_4b_50;
@@ -15,6 +18,19 @@ export interface TradingDay {
 	/** UTC epoch ms, always 00:00 UTC. */
 	openTime: number;
 	trades: number;
+}
+
+/** One row of the archive. Prices and volumes keep the decimals of the file. */
+export interface ArchiveCandle extends TradingDay {
+	/** Prices are in the quote asset. */
+	open: string;
+	high: string;
+	low: string;
+	close: string;
+	/** Traded amount, in the base asset. */
+	baseVolume: string;
+	/** Traded value, in the quote asset. */
+	quoteVolume: string;
 }
 
 /** Returns the text of the only file in a zip archive. Throws when the archive is damaged. */
@@ -48,34 +64,38 @@ export function readZippedText(bytes: Uint8Array): string {
 	return content.toString("utf8");
 }
 
-/** Reads the open time and the number of trades from a daily candle file of the archive. */
-export function parseTradingDays(csv: string): Array<TradingDay> {
+/** Reads a daily candle file of the archive. */
+export function parseDailyCandles(csv: string): Array<ArchiveCandle> {
 	return csv
 		.split("\n")
 		.filter((line) => /^\d/u.test(line))
 		.map((line) => {
-			const columns = line.split(",");
-			const time = Number(columns[0]);
-			const openTime = time > MICROSECOND_THRESHOLD ? time / 1000 : time;
-			const trades = Number(columns[8]);
-			if (openTime % DAY_MS !== 0 || !Number.isInteger(trades)) {
+			const [time, open = "", high = "", low = "", close = "", baseVolume = "", , ...rest] =
+				line.split(",");
+			const [quoteVolume = "", tradeCount] = rest;
+			const openTime = Number(time) > MICROSECOND_THRESHOLD ? Number(time) / 1000 : Number(time);
+			const trades = Number(tradeCount);
+			const isDecimal = [open, high, low, close, baseVolume, quoteVolume].every((value) =>
+				/^\d+(\.\d+)?$/u.test(value),
+			);
+			if (openTime % DAY_MS !== 0 || !Number.isInteger(trades) || !isDecimal) {
 				throw new Error(`Unexpected daily candle: ${line}`);
 			}
-			return { openTime, trades };
+			return { openTime, open, high, low, close, baseVolume, quoteVolume, trades };
 		});
 }
 
 /**
- * Downloads one file of the public archive. Returns null only for "not found".
+ * Downloads one address. Returns null only for "not found".
  * Timeouts, rate limits and server errors are retried, and then thrown like any other refusal.
  */
-export async function fetchArchiveFile(
-	path: string,
-	request: typeof fetch = fetch,
-	retryDelayMs = 1000,
+async function fetchBytes(
+	url: string,
+	request: typeof fetch,
+	retryDelayMs: number,
 ): Promise<Uint8Array | null> {
 	for (let attempt = 1; ; attempt++) {
-		const response = await request(`${BASE_URL}/${path}`, {
+		const response = await request(url, {
 			signal: AbortSignal.timeout(TIMEOUT_MS),
 		})
 			.then(async (result) => ({
@@ -93,8 +113,42 @@ export async function fetchArchiveFile(
 			response.status === null || response.status === 429 || response.status >= 500;
 		if (!isRetryable || attempt === MAX_ATTEMPTS) {
 			const cause = "error" in response ? response.error : `status ${response.status}`;
-			throw new Error(`Download of ${path} failed: ${cause}`);
+			throw new Error(`Download of ${url} failed: ${cause}`);
 		}
 		await sleep(2 ** attempt * retryDelayMs * (0.5 + Math.random() / 2));
+	}
+}
+
+/** Downloads one file of the public archive, or returns null when it does not exist. */
+export async function fetchArchiveFile(
+	path: string,
+	request: typeof fetch = fetch,
+	retryDelayMs = 1000,
+): Promise<Uint8Array | null> {
+	return fetchBytes(`${BASE_URL}/${encodeURI(path)}`, request, retryDelayMs);
+}
+
+/** Lists the files and directories directly inside an archive directory, which ends in a slash. */
+export async function listArchive(
+	directory: string,
+	request: typeof fetch = fetch,
+	retryDelayMs = 1000,
+): Promise<Array<string>> {
+	const paths: Array<string> = [];
+	for (let marker = ""; ;) {
+		const query = new URLSearchParams({ delimiter: "/", prefix: LIST_ROOT + directory, marker });
+		const bytes = await fetchBytes(`${LIST_URL}?${query.toString()}`, request, retryDelayMs);
+		const page = new TextDecoder().decode(bytes ?? undefined);
+		const isTruncated = /<IsTruncated>(true|false)<\/IsTruncated>/u.exec(page)?.[1];
+		const next = /<NextMarker>([^<]+)<\/NextMarker>/u.exec(page)?.[1] ?? "";
+		if (isTruncated === undefined || (isTruncated === "true" && next <= marker)) {
+			throw new Error(`Unexpected listing of ${directory}`);
+		}
+		const names = page.matchAll(/<(?:Key|CommonPrefixes><Prefix)>([^<]+)</gu);
+		paths.push(...Array.from(names, ([, name = ""]) => name.slice(LIST_ROOT.length)));
+		if (isTruncated === "false") {
+			return paths;
+		}
+		marker = next;
 	}
 }

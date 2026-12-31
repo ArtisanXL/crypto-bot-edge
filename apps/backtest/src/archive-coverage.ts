@@ -1,5 +1,5 @@
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
-import { parseTradingDays, readZippedText } from "./archive.ts";
+import { parseDailyCandles, readZippedText } from "./archive.ts";
 import type { TradingDay } from "./archive.ts";
 import type { Registration } from "./registration.ts";
 
@@ -77,7 +77,7 @@ export async function checkPair(
 	const { symbol, lastTradingDay } = pair;
 	const read = async (kind: "monthly" | "daily", date: string) => {
 		const file = await getFile(`${kind}/klines/${symbol}/1d/${symbol}-1d-${date}.zip`);
-		return file && parseTradingDays(readZippedText(file));
+		return file && parseDailyCandles(readZippedText(file));
 	};
 	try {
 		const days: Array<TradingDay> = [];

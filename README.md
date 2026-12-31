@@ -29,6 +29,10 @@ pnpm backtest
 
 The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. It replays a small file of made-up prices, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
+## Download real prices
+
+`pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. It checks every file against its published checksum and stops at the first problem. Run it again to resume: finished files are not downloaded twice. The files stay on your computer and are ignored by git.
+
 ## Run the Worker locally
 
 1. Copy `apps/bot/.dev.vars.example` to `apps/bot/.dev.vars` and replace the value with a random token of at least 32 characters, for example from `openssl rand -hex 32`. Shorter tokens are refused.

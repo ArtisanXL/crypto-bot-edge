@@ -30,6 +30,8 @@ export const datasetSchema = z.strictObject({
 		.array(
 			z.strictObject({
 				id: z.string().min(1),
+				/** Start of the first UTC day with trades, epoch ms. */
+				listedAt: time,
 				tickSize: step,
 				lotSize: step,
 				candles: z.array(dailyCandleSchema).min(1).refine(isOrdered, "Candles are out of order"),
