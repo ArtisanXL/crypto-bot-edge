@@ -1,0 +1,109 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { checkPair } from "../src/archive-coverage.ts";
+import { fetchArchiveFile, parseTradingDays, readZippedText } from "../src/archive.ts";
+
+const pair = {
+	symbol: "ABCUSDT",
+	lastTradingDay: "2022-05-13",
+	announcement: "https://www.binance.com/en/support/announcement/example",
+	tickerReusedOn: "2022-05-31",
+};
+
+function fixture(month: string): Uint8Array {
+	return readFileSync(new URL(`fixtures/ABCUSDT-1d-${month}.zip`, import.meta.url));
+}
+
+const files = new Map([
+	["monthly/klines/ABCUSDT/1d/ABCUSDT-1d-2022-04.zip", fixture("2022-04")],
+	["monthly/klines/ABCUSDT/1d/ABCUSDT-1d-2022-05.zip", fixture("2022-05")],
+]);
+const getFile = async (path: string) => files.get(path) ?? null;
+
+const row = (time: string) => `${time},1,1,1,1,1,0,1,7,1,1,0\n`;
+
+const respond = (...statuses: Array<number>) => {
+	const request = vi.fn<typeof fetch>();
+	for (const status of statuses) {
+		request.mockResolvedValueOnce(new Response("ok", { status }));
+	}
+	return request;
+};
+
+const check = async (lastTradingDay: string) =>
+	checkPair({ ...pair, lastTradingDay }, "2022-04-01", getFile);
+
+const failing = async () => {
+	throw new Error("status 403");
+};
+
+describe("archive files", () => {
+	it("refuses a damaged file", () => {
+		const damaged = Uint8Array.from(fixture("2022-04"));
+		damaged[60] = (damaged[60] ?? 0) ^ 0xff;
+		expect(() => readZippedText(damaged)).toThrow();
+		expect(() => readZippedText(new Uint8Array(3))).toThrow("one file");
+	});
+
+	it("reads microseconds and refuses a candle that does not open at midnight", () => {
+		expect(parseTradingDays(row("1735689600000000"))).toEqual([
+			{ openTime: 1_735_689_600_000, trades: 7 },
+		]);
+		expect(() => parseTradingDays(row("1735689600001"))).toThrow("Unexpected daily candle");
+	});
+});
+
+describe("archive downloads", () => {
+	it("treats only 404 as missing", async () => {
+		expect(await fetchArchiveFile("file", respond(404), 0)).toBeNull();
+		await expect(fetchArchiveFile("file", respond(403), 0)).rejects.toThrow("status 403");
+	});
+
+	it("retries server errors, then gives up", async () => {
+		const request = respond(500, 429, 200);
+		expect(await fetchArchiveFile("file", request, 0)).toHaveLength(2);
+		expect(request).toHaveBeenCalledTimes(3);
+		const broken = vi.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
+		await expect(fetchArchiveFile("file", broken, 0)).rejects.toThrow("offline");
+		expect(broken).toHaveBeenCalledTimes(5);
+	});
+});
+
+describe("coverage of a delisted pair", () => {
+	it("ignores days without trades and a later asset with the same ticker", async () => {
+		expect(await checkPair(pair, "2022-04-01", getFile)).toEqual({
+			symbol: "ABCUSDT",
+			status: "present",
+			registeredLastDay: "2022-05-13",
+			firstDay: "2022-04-01",
+			lastDay: "2022-05-13",
+			gaps: [{ firstMissingDay: "2022-04-10", days: 2 }],
+			error: null,
+		});
+	});
+
+	it("accepts one missing day at the end, but not two", async () => {
+		expect(await check("2022-05-14")).toMatchObject({ status: "present" });
+		expect(await check("2022-05-15")).toMatchObject({ status: "ends-early" });
+	});
+
+	it("falls back to daily files for the last month", async () => {
+		const requested: Array<string> = [];
+		await checkPair(pair, "2022-05-01", async (path) => {
+			requested.push(path);
+			return null;
+		});
+		expect(requested).toHaveLength(32);
+		expect(requested.at(-1)).toBe("daily/klines/ABCUSDT/1d/ABCUSDT-1d-2022-05-31.zip");
+	});
+
+	it("reports a pair without files as absent and a failed download as an error", async () => {
+		expect(await checkPair(pair, "2022-04-01", async () => null)).toMatchObject({
+			status: "absent",
+		});
+		expect(await checkPair(pair, "2022-04-01", failing)).toMatchObject({
+			status: "error",
+			error: "Error: status 403",
+		});
+	});
+});

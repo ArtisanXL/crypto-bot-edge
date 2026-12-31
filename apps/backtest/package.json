@@ -4,10 +4,12 @@
 	"type": "module",
 	"scripts": {
 		"start": "node src/main.ts",
+		"check-archive": "node src/check-archive.ts",
 		"test": "vp test run"
 	},
 	"dependencies": {
 		"@crypto-bot-edge/core": "workspace:*",
-		"@crypto-bot-edge/exchanges": "workspace:*"
+		"@crypto-bot-edge/exchanges": "workspace:*",
+		"zod": "^4.6.7"
 	}
 }
