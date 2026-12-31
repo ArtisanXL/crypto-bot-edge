@@ -13,9 +13,10 @@ export function createFixedWeightStrategy(params: FixedWeightParams): Strategy {
 	return {
 		id: "fixed-weight",
 		version: "1",
+		parameters: { weights: { ...params.weights } },
 		interval: params.interval,
-		universe: [...targets.keys()],
-		lookback: 1,
+		universe: { kind: "fixed", instrumentIds: [...targets.keys()] },
+		history: { withState: 1, withoutState: 1 },
 		decide: () => ({ targets, state: null }),
 	};
 }

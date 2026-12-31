@@ -29,22 +29,46 @@ const WEIGHTS = { "BTC-USDT": 0.15, "ETH-USDT": 0.15, "SOL-USDT": 0.15 };
 
 class TestMarketData extends SyntheticMarketData {
 	priceFactor = 1;
+	/** Replaces bid and ask of every instrument. */
+	fixedPrice: number | null = null;
 	quoteDelayMs = 0;
 	/** Instruments whose newest candle has not arrived. */
 	withoutCandle: Array<string> = [];
+	/** Open time of the first candle by instrument id. Others have an endless history. */
+	listedAt: Record<string, number> = {};
+	readonly requests: Array<CandleRequest> = [];
 	withoutQuote: Array<string> = [];
 	/** Instruments whose quote has lost its bid. */
 	withoutBid: Array<string> = [];
+	/** Instruments whose quote is one hour old. */
+	withOldQuote: Array<string> = [];
 
 	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
-		const candles = await super.getCandles(request);
+		this.requests.push(request);
+		const listedAt = this.listedAt[request.instrumentId] ?? 0;
+		const allCandles = await super.getCandles(request);
+		const candles = allCandles.filter(({ openTime }) => openTime >= listedAt);
 		return this.withoutCandle.includes(request.instrumentId) ? candles.slice(0, -1) : candles;
 	}
 
 	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
-		const quotes = await super.getQuotes(
+		const allQuotes = await super.getQuotes(
 			instrumentIds.filter((id) => !this.withoutQuote.includes(id)),
 		);
+		const quotes = allQuotes.map((quote) =>
+			this.withOldQuote.includes(quote.instrumentId)
+				? { ...quote, timestamp: quote.timestamp - 3_600_000 }
+				: quote,
+		);
+		if (this.fixedPrice !== null) {
+			const price = new Decimal(this.fixedPrice);
+			return quotes.map((quote) => ({
+				...quote,
+				bid: price,
+				ask: price,
+				timestamp: quote.timestamp - this.quoteDelayMs,
+			}));
+		}
 		return quotes.map((quote) => ({
 			...quote,
 			bid: this.withoutBid.includes(quote.instrumentId)
@@ -61,6 +85,10 @@ class TestExchange extends PaperExchange {
 	readonly canceled: Array<string> = [];
 	openOrders: Array<OrderReport> = [];
 	failure: "none" | "lost-request" | "lost-response" = "none";
+	/** Fills only this quantity of each order and cancels the rest. */
+	partialFill: string | null = null;
+	/** Orders whose outcome the exchange does not tell yet, reported as open. */
+	hidesOutcome = false;
 	onSubmit: () => void = () => {};
 
 	override async submitOrder(order: MarketOrder): Promise<OrderReport> {
@@ -69,11 +97,26 @@ class TestExchange extends PaperExchange {
 		if (this.failure === "lost-request") {
 			throw new Error("timeout");
 		}
-		const report = await super.submitOrder(order);
+		const report = await super.submitOrder(
+			this.partialFill === null ? order : { ...order, quantity: new Decimal(this.partialFill) },
+		);
+		if (this.partialFill !== null) {
+			return { ...report, status: "canceled" };
+		}
+		if (this.hidesOutcome) {
+			return { ...report, status: "open", filledQuantity: new Decimal(0) };
+		}
 		if (this.failure === "lost-response") {
 			throw new Error("timeout");
 		}
 		return report;
+	}
+
+	override async getOrder(instrumentId: string, id: string): Promise<OrderReport | null> {
+		const report = await super.getOrder(instrumentId, id);
+		return report && this.hidesOutcome
+			? { ...report, status: "open", filledQuantity: new Decimal(0) }
+			: report;
 	}
 
 	override async getOpenOrders(): Promise<Array<OrderReport>> {
@@ -88,6 +131,7 @@ class TestExchange extends PaperExchange {
 function setUp(
 	strategyOverrides: Partial<Strategy> = {},
 	risk: TradingAccountConfigInput["risk"] = {},
+	overrides: Partial<Pick<TradingAccountConfigInput, "execution" | "paper">> = {},
 ) {
 	const clock = { time: START, now: () => clock.time };
 	const config = parseTradingAccountConfig({
@@ -97,6 +141,7 @@ function setUp(
 		risk,
 		execution: {},
 		paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.0005" },
+		...overrides,
 	});
 	const marketData = new TestMarketData({
 		instruments: SYNTHETIC_INSTRUMENTS,
@@ -112,8 +157,15 @@ function setUp(
 		...config.paper,
 	});
 	const strategy = { ...createStrategy(config.strategy), ...strategyOverrides };
-	const createEngine = () =>
-		new AccountEngine({ config, strategy, marketData, exchange, store, clock });
+	const createEngine = (changes: Partial<Strategy> = {}) =>
+		new AccountEngine({
+			config,
+			strategy: { ...strategy, ...changes },
+			marketData,
+			exchange,
+			store,
+			clock,
+		});
 	const statuses = () => [...store.orders.values()].map((order) => order.status);
 	return { clock, marketData, store, exchange, engine: createEngine(), createEngine, statuses };
 }
@@ -193,6 +245,185 @@ describe("rebalancing", () => {
 	});
 });
 
+describe("a changed strategy", () => {
+	it.each<{ change: string; changes: Partial<Strategy> }>([
+		{ change: "id", changes: { id: "renamed" } },
+		{ change: "version", changes: { version: "2" } },
+		{ change: "parameter", changes: { parameters: { weight: 0.2 } } },
+	])("does not decide a candle again after a new $change", async ({ changes }) => {
+		const { engine, createEngine, clock, store, exchange } = setUp();
+		await engine.tick();
+		await createEngine(changes).tick();
+		expect(store.cycles.size).toBe(1);
+		expect(exchange.submitted).toHaveLength(3);
+		clock.time += DAY_MS;
+		await createEngine(changes).tick();
+		expect(store.cycles.size).toBe(2);
+	});
+
+	it("does not decide twice at one close when the interval gets shorter", async () => {
+		const { engine, createEngine, clock, store } = setUp();
+		await engine.tick();
+		await createEngine({ interval: "4h" }).tick();
+		expect(store.cycles.size).toBe(1);
+		clock.time += 4 * 3_600_000;
+		await createEngine({ interval: "4h" }).tick();
+		expect(store.cycles.size).toBe(2);
+	});
+
+	it("decides the next daily candle when the interval gets longer", async () => {
+		const { createEngine, clock, store } = setUp({ interval: "4h" });
+		clock.time += 12 * 3_600_000;
+		await createEngine().tick();
+		await createEngine({ interval: "1d" }).tick();
+		expect(store.cycles.size).toBe(1);
+		clock.time += 12 * 3_600_000;
+		await createEngine({ interval: "1d" }).tick();
+		expect(store.cycles.size).toBe(2);
+		expect(store.getLatestCycle()?.candleOpenTime).toBe(Date.UTC(2026, 0, 2));
+	});
+
+	it("does not decide a candle again after a flatten", async () => {
+		const { engine, createEngine, store, statuses } = setUp();
+		await engine.tick();
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		engine.releaseKillSwitch("test");
+		await createEngine({ version: "2" }).tick();
+		expect([...store.cycles.values()].map(({ kind }) => kind)).toEqual(["rebalance", "flatten"]);
+		expect(statuses()).toHaveLength(6);
+	});
+});
+
+/** Number of candles and day of the first one, counted from 2026-01-01, for each instrument. */
+function forAll(count: number, firstDay: number) {
+	return Object.fromEntries(Object.keys(WEIGHTS).map((id) => [id, [count, firstDay]]));
+}
+
+describe("strategy state and history", () => {
+	const DAY_ONE = Date.UTC(2026, 0, 1);
+
+	/** A strategy that counts its decisions in its state, and records what it was given. */
+	function setUpHistory() {
+		const inputs: Array<{ state: unknown; candles: Record<string, [number, number]> }> = [];
+		const setup = setUp({
+			id: "counter",
+			parameters: { lookbacks: [2, 3] },
+			history: { withState: 3, withoutState: 720 },
+			decide: ({ candles, state }) => {
+				inputs.push({
+					state,
+					candles: Object.fromEntries(
+						[...candles].map(([id, series]) => [
+							id,
+							[series.length, ((series[0]?.openTime ?? 0) - DAY_ONE) / DAY_MS],
+						]),
+					),
+				});
+				return { targets: new Map(), state: typeof state === "number" ? state + 1 : 1 };
+			},
+		});
+		const decideAfterDays = async (days: number, changes: Partial<Strategy> = {}) => {
+			setup.clock.time += days * DAY_MS;
+			await setup.createEngine(changes).tick();
+			return inputs.at(-1);
+		};
+		return { ...setup, inputs, decideAfterDays };
+	}
+
+	it("requests a long history without state and a short one with it", async () => {
+		const { decideAfterDays } = setUpHistory();
+		expect(await decideAfterDays(0)).toEqual({ state: null, candles: forAll(720, -719) });
+		expect(await decideAfterDays(1)).toEqual({ state: 1, candles: forAll(3, -1) });
+	});
+
+	it.each<{ change: string; changes: Partial<Strategy> }>([
+		{ change: "id", changes: { id: "renamed" } },
+		{ change: "version", changes: { version: "2" } },
+		{ change: "parameter", changes: { parameters: { lookbacks: [2, 4] } } },
+		{ change: "interval", changes: { interval: "4h" } },
+	])("gives no previous state after a new $change", async ({ changes }) => {
+		const { decideAfterDays, marketData } = setUpHistory();
+		await decideAfterDays(0);
+		marketData.requests.length = 0;
+		expect((await decideAfterDays(1, changes))?.state).toBeNull();
+		expect(marketData.requests.map(({ count }) => count)).toEqual([720, 720, 720]);
+	});
+
+	it("adds the candles of missed days", async () => {
+		const { decideAfterDays } = setUpHistory();
+		await decideAfterDays(0);
+		expect(await decideAfterDays(5)).toEqual({ state: 1, candles: forAll(7, -1) });
+		expect(await decideAfterDays(1)).toEqual({ state: 2, candles: forAll(3, 4) });
+	});
+
+	it("adds the candles that only a frozen instrument missed", async () => {
+		const { decideAfterDays, marketData, clock } = setUpHistory();
+		await decideAfterDays(0);
+		clock.time += 30 * 60_000;
+		marketData.withoutCandle = ["BTC-USDT"];
+		await decideAfterDays(1);
+		await decideAfterDays(1);
+		marketData.withoutCandle = [];
+		expect(await decideAfterDays(1)).toEqual({
+			state: 3,
+			candles: { ...forAll(3, 1), "BTC-USDT": [5, -1] },
+		});
+	});
+
+	it("requests a long history for an instrument that the state does not cover yet", async () => {
+		const { decideAfterDays, marketData, clock } = setUpHistory();
+		clock.time += 30 * 60_000;
+		marketData.withoutCandle = ["BTC-USDT"];
+		await decideAfterDays(0);
+		marketData.withoutCandle = [];
+		expect(await decideAfterDays(1)).toEqual({
+			state: 1,
+			candles: { ...forAll(3, -1), "BTC-USDT": [720, -718] },
+		});
+	});
+
+	it("accepts the shorter history of a recently listed instrument", async () => {
+		const { decideAfterDays, marketData } = setUpHistory();
+		marketData.listedAt = { "SOL-USDT": DAY_ONE - 9 * DAY_MS };
+		expect((await decideAfterDays(0))?.candles).toMatchObject({
+			"BTC-USDT": [720, -719],
+			"SOL-USDT": [10, -9],
+		});
+	});
+
+	it("keeps the state through a flatten", async () => {
+		const { decideAfterDays, engine } = setUpHistory();
+		await decideAfterDays(0);
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		expect((await decideAfterDays(1))?.state).toBe(1);
+	});
+
+	it.each([
+		["more candles than requested", (candles: Array<Candle>) => [...candles, ...candles]],
+		[
+			"candles out of order",
+			(candles: Array<Candle>) => [...candles.slice(1), ...candles.slice(-1)],
+		],
+		[
+			"a candle off the interval grid",
+			(candles: Array<Candle>) =>
+				candles.map((candle, index) =>
+					index === 0 ? { ...candle, openTime: candle.openTime + 1 } : candle,
+				),
+		],
+	])("refuses %s", async (_, corrupt) => {
+		const { decideAfterDays, marketData, store } = setUpHistory();
+		const getCandles = marketData.getCandles.bind(marketData);
+		vi.spyOn(marketData, "getCandles").mockImplementation(async (request) =>
+			corrupt(await getCandles(request)),
+		);
+		await expect(decideAfterDays(0)).rejects.toThrow("Invalid candles");
+		expect(store.cycles.size).toBe(0);
+	});
+});
+
 describe("unknown order outcomes", () => {
 	it("finds an order whose response was lost, without sending it again", async () => {
 		const { engine, exchange, clock, statuses } = setUp();
@@ -252,16 +483,14 @@ describe("stale data", () => {
 
 describe("daily loss limit", () => {
 	it("blocks opening orders until the next UTC day", async () => {
-		const { engine, marketData, clock, store, statuses } = setUp();
+		const { engine, marketData, clock, store, statuses } = setUp({ interval: "4h" });
 		await engine.tick();
 		marketData.priceFactor = 0.85;
-		clock.time += 3_600_000;
+		clock.time += 4 * 3_600_000;
 		await engine.tick();
 		expect(store.getRiskDay()?.lossLimitHit).toBe(true);
 		expect(store.events.filter((event) => event.type === "daily-loss-limit-hit")).toHaveLength(1);
 
-		store.cycles.clear();
-		await engine.tick();
 		expect(statuses()).toContain("blocked");
 		expect(statuses()).not.toContain("planned");
 
@@ -315,6 +544,245 @@ describe("kill switch", () => {
 		clock.time += DAY_MS;
 		await engine.tick();
 		expect((await exchange.getSnapshot()).positions.size).toBe(3);
+	});
+});
+
+/**
+ * One coin bought at a price of 100 without costs, with all of the 10,000. Every reading sets
+ * its price and runs one tick, which decides nothing until the next UTC day.
+ */
+async function setUpDrawdown(targets: Record<string, number> = { "BTC-USDT": 1 }) {
+	const model = { targets };
+	const setup = setUp(
+		{ decide: () => ({ targets: new Map(Object.entries(model.targets)), state: null }) },
+		{ maxPositionWeight: "1", maxDailyLoss: "1", maxUnpricedWeight: "1" },
+		{
+			execution: { cashBuffer: "0", minTradeWeight: "0" },
+			paper: { initialCash: "10000", feeRate: "0", slippageRate: "0" },
+		},
+	);
+	const { marketData, clock, store, createEngine } = setup;
+	marketData.fixedPrice = 100;
+	await setup.engine.tick();
+	const read = async (...prices: Array<number>) => {
+		for (const price of prices) {
+			marketData.fixedPrice = price;
+			clock.time += 300_000;
+			await createEngine().tick();
+		}
+	};
+	const isStopped = () => store.getKillSwitch().engaged;
+	const peak = () => store.getDrawdown()?.peakEquity;
+	const eventCount = (type: string) => store.events.filter((event) => event.type === type).length;
+	return { ...setup, model, read, isStopped, peak, eventCount };
+}
+
+function openOrder(clientOrderId: string, reduceOnly = false): OrderReport {
+	return {
+		clientOrderId,
+		instrumentId: "BTC-USDT",
+		reduceOnly,
+		status: "open",
+		filledQuantity: new Decimal(0),
+		averagePrice: null,
+		fee: new Decimal(0),
+		reason: null,
+	};
+}
+
+describe("drawdown limit", () => {
+	it("engages the kill switch at the second reading in a row exactly 20% below the peak", async () => {
+		const { read, isStopped, store, eventCount } = await setUpDrawdown();
+		await read(80.01, 80.01, 80);
+		expect(isStopped()).toBe(false);
+		await read(80);
+		expect(store.getKillSwitch()).toMatchObject({ engaged: true, reason: "drawdown-limit" });
+		expect(store.getDrawdown()).toMatchObject({ peakEquity: "10000", limitHit: true });
+		await read(70, 120, 120);
+		expect(isStopped()).toBe(true);
+		expect(eventCount("drawdown-limit-hit")).toBe(1);
+		expect(eventCount("kill-switch-engaged")).toBe(1);
+	});
+
+	it("ignores one bad reading, low or high", async () => {
+		const { read, isStopped, peak } = await setUpDrawdown();
+		await read(10, 100, 10, 100);
+		expect(isStopped()).toBe(false);
+		await read(1000, 100, 1000, 100, 100);
+		expect(isStopped()).toBe(false);
+		expect(peak()).toBe("10000");
+		await read(110, 120);
+		expect(peak()).toBe("11000");
+	});
+
+	it("counts one reading per tick, however many orders the tick submits", async () => {
+		const { read, model, clock, isStopped, exchange } = await setUpDrawdown();
+		model.targets = { "BTC-USDT": 0.3, "ETH-USDT": 0.3, "SOL-USDT": 0.3 };
+		clock.time += DAY_MS;
+		await read(50);
+		expect(exchange.submitted).toHaveLength(4);
+		expect(isStopped()).toBe(false);
+	});
+
+	it("blocks the opening orders of the tick that finds the breach, while its reducing orders fill", async () => {
+		const { read, model, clock, store, exchange } = await setUpDrawdown();
+		await read(80);
+		model.targets = { "BTC-USDT": 0.5, "ETH-USDT": 0.4 };
+		exchange.openOrders = [openOrder("resting")];
+		clock.time += DAY_MS;
+		await read(80);
+		expect([...store.orders.values()].map(({ side, status }) => `${side} ${status}`)).toEqual([
+			"buy filled",
+			"sell filled",
+			"buy blocked",
+		]);
+		expect(exchange.canceled).toEqual(["resting"]);
+		await read(100, 100);
+		expect(exchange.canceled).toEqual(["resting", "resting", "resting"]);
+	});
+
+	it("cancels resting opening orders while the kill switch is engaged and quotes fail", async () => {
+		const { read, exchange, engine, marketData } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("resting")];
+		engine.engageKillSwitch("test");
+		vi.spyOn(marketData, "getQuotes").mockRejectedValue(new Error("timeout"));
+		await expect(read(100)).rejects.toThrow("timeout");
+		expect(exchange.canceled).toEqual(["resting"]);
+	});
+
+	it.each(["withoutQuote", "withOldQuote"] as const)(
+		"does not count one bad quote again while there is no newer one (%s)",
+		async (problem) => {
+			const { read, marketData, isStopped } = await setUpDrawdown();
+			await read(10);
+			marketData[problem] = ["BTC-USDT"];
+			await read(10, 10, 10);
+			expect(isStopped()).toBe(false);
+			marketData[problem] = [];
+			await read(10);
+			expect(isStopped()).toBe(false);
+			await read(10);
+			expect(isStopped()).toBe(true);
+		},
+	);
+
+	it("does not raise the peak when a quote arrives only after the account was valued", async () => {
+		const { read, marketData, peak } = await setUpDrawdown();
+		await read(200);
+		const getQuotes = marketData.getQuotes.bind(marketData);
+		vi.spyOn(marketData, "getQuotes")
+			.mockResolvedValueOnce([])
+			.mockImplementation(async (ids) => getQuotes(ids));
+		await read(200);
+		expect(peak()).toBe("10000");
+	});
+
+	it("cancels resting opening orders in every tick while the kill switch is engaged", async () => {
+		const { read, exchange, engine } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("resting"), openOrder("protective", true)];
+		await read(100);
+		expect(exchange.canceled).toEqual([]);
+		engine.engageKillSwitch("test");
+		await read(100, 100);
+		expect(exchange.canceled).toEqual(["resting", "resting"]);
+	});
+
+	it("still fills reducing orders and cancels the other orders when one cancellation fails", async () => {
+		const { read, model, clock, exchange, engine, statuses, eventCount } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("stuck"), openOrder("resting")];
+		const cancelOrder = exchange.cancelOrder.bind(exchange);
+		vi.spyOn(exchange, "cancelOrder").mockImplementation(async (instrumentId, id) => {
+			if (id === "stuck") {
+				throw new Error("timeout");
+			}
+			await cancelOrder(instrumentId, id);
+		});
+		engine.engageKillSwitch("test");
+		model.targets = {};
+		clock.time += DAY_MS;
+		await read(100);
+		expect(exchange.canceled).toEqual(["resting"]);
+		expect(statuses()).toEqual(["filled", "filled"]);
+		expect(eventCount("cancel-opening-orders-failed")).toBe(1);
+		await expect(engine.cancelOpeningOrders()).rejects.toThrow("timeout");
+	});
+
+	it("starts from a new peak after the release of a breach", async () => {
+		const { read, engine, isStopped, store, peak, exchange } = await setUpDrawdown();
+		await read(80, 80);
+		engine.releaseKillSwitch("test");
+		expect(isStopped()).toBe(false);
+		expect(store.getDrawdown()).toBeNull();
+		await read(70);
+		expect(peak()).toBe("7000");
+		await read(56.01, 56.01, 56);
+		expect(isStopped()).toBe(false);
+		await read(56);
+		expect(isStopped()).toBe(true);
+		expect(exchange.submitted).toHaveLength(1);
+	});
+
+	it("keeps the peak after the release of a manual stop", async () => {
+		const { read, engine, isStopped, peak } = await setUpDrawdown();
+		engine.engageKillSwitch("test");
+		await read(85);
+		engine.releaseKillSwitch("test");
+		expect(peak()).toBe("10000");
+		await read(80, 80);
+		expect(isStopped()).toBe(true);
+	});
+
+	it("remembers a breach during a manual stop", async () => {
+		const { read, engine, store, peak } = await setUpDrawdown();
+		engine.engageKillSwitch("manual");
+		await read(80, 80, 90);
+		expect(store.getKillSwitch()).toMatchObject({ engaged: true, reason: "manual" });
+		expect(store.getDrawdown()?.limitHit).toBe(true);
+		engine.releaseKillSwitch("test");
+		await read(90);
+		expect(peak()).toBe("9000");
+	});
+
+	it("engages the switch again when a breach was released without clearing it", async () => {
+		const { read, store, isStopped, eventCount } = await setUpDrawdown();
+		await read(80, 80);
+		store.setKillSwitch({ engaged: false, reason: "older version", changedAt: null });
+		await read(80);
+		expect(isStopped()).toBe(true);
+		expect(eventCount("drawdown-limit-hit")).toBe(1);
+	});
+
+	it.each(["withoutQuote", "withOldQuote"] as const)(
+		"never raises the peak while a holding is valued at its last price (%s)",
+		async (problem) => {
+			const { read, marketData, peak, isStopped } = await setUpDrawdown({
+				"BTC-USDT": 0.5,
+				"ETH-USDT": 0.5,
+			});
+			marketData[problem] = ["ETH-USDT"];
+			await read(200, 200, 200);
+			expect(peak()).toBe("10000");
+			marketData[problem] = [];
+			await read(200);
+			expect(peak()).toBe("10000");
+			await read(200);
+			expect(peak()).toBe("20000");
+			marketData[problem] = ["ETH-USDT"];
+			await read(20, 20);
+			expect(isStopped()).toBe(true);
+		},
+	);
+
+	it("takes no first peak while a holding is valued at its last price", async () => {
+		const { read, marketData, store, engine, peak } = await setUpDrawdown();
+		await read(80, 80);
+		engine.releaseKillSwitch("test");
+		marketData.withoutQuote = ["BTC-USDT"];
+		await read(80);
+		expect(store.getDrawdown()).toBeNull();
+		marketData.withoutQuote = [];
+		await read(75);
+		expect(peak()).toBe("7500");
 	});
 });
 
@@ -404,7 +872,7 @@ describe("a missing newest candle", () => {
 
 	it("still decides when exactly half of the universe is missing", async () => {
 		const { engine, marketData, store, clock } = setUp({
-			universe: ["BTC-USDT", "ETH-USDT"],
+			universe: { kind: "fixed", instrumentIds: ["BTC-USDT", "ETH-USDT"] },
 			decide: () => ({ targets: new Map([["ETH-USDT", 0.1]]), state: null }),
 		});
 		marketData.withoutCandle = ["BTC-USDT"];
@@ -525,5 +993,382 @@ describe("an opening order without a quote", () => {
 			"ETH-USDT",
 			"SOL-USDT",
 		]);
+	});
+});
+
+const COIN = "SOL-USDT";
+
+/**
+ * One coin at a constant price of 100 without costs, and a 20% band. Each long model is worth
+ * 1% of 10,000, which is exactly 1 coin.
+ */
+function setUpCounts(otherInstruments: Array<string> = []) {
+	const model = { count: 0, weightPerModel: 0.01 };
+	const setup = setUp(
+		{
+			universe: { kind: "fixed", instrumentIds: [COIN, ...otherInstruments] },
+			decide: () => ({
+				targets: new Map(model.count === 0 ? [] : [[COIN, model.count * model.weightPerModel]]),
+				longModelCounts: new Map([[COIN, model.count]]),
+				state: null,
+			}),
+		},
+		{},
+		{
+			execution: { cashBuffer: "0", minTradeWeight: "0", driftBand: "0.2" },
+			paper: { initialCash: "10000", feeRate: "0", slippageRate: "0" },
+		},
+	);
+	setup.marketData.fixedPrice = 100;
+	const { clock, exchange, store, createEngine, marketData } = setup;
+	const setMinimum = (minNotional: number) => {
+		const getInstruments = SyntheticMarketData.prototype.getInstruments.bind(marketData);
+		vi.spyOn(marketData, "getInstruments").mockImplementation(async (ids) =>
+			(await getInstruments(ids)).map((instrument) => ({
+				...instrument,
+				minNotional: new Decimal(minNotional),
+			})),
+		);
+	};
+	const decideNextDay = async (count: number) => {
+		model.count = count;
+		clock.time += DAY_MS;
+		await createEngine().tick();
+	};
+	const trades = () => exchange.submitted.map(({ side, quantity }) => `${side} ${quantity}`);
+	const position = async () =>
+		(await exchange.getSnapshot()).positions.get(COIN)?.toString() ?? "0";
+	const executedCount = () => store.getExecutedCounts()[COIN] ?? 0;
+	return { ...setup, model, setMinimum, decideNextDay, trades, position, executedCount };
+}
+
+describe("a change in the number of long models", () => {
+	it("trades at once, although the gap is exactly the band", async () => {
+		const { decideNextDay, trades, executedCount } = setUpCounts();
+		await decideNextDay(6);
+		expect(executedCount()).toBe(6);
+		await decideNextDay(5);
+		expect(trades()).toEqual(["buy 6", "sell 1"]);
+		expect(executedCount()).toBe(5);
+	});
+
+	it("leaves drift alone up to the band and trades it above", async () => {
+		const { model, decideNextDay, trades } = setUpCounts();
+		await decideNextDay(6);
+		model.weightPerModel = 0.05 / 6;
+		await decideNextDay(6);
+		expect(trades()).toEqual(["buy 6"]);
+		model.weightPerModel = 0.049 / 6;
+		await decideNextDay(6);
+		expect(trades()).toHaveLength(2);
+	});
+
+	it("stays pending after a blocked order and trades to the later target", async () => {
+		const { engine, model, decideNextDay, trades, statuses, executedCount } = setUpCounts();
+		await decideNextDay(6);
+		engine.engageKillSwitch("test");
+		await decideNextDay(7);
+		expect(statuses()).toEqual(["filled", "blocked"]);
+		expect(executedCount()).toBe(6);
+		engine.releaseKillSwitch("test");
+		model.weightPerModel = 0.0095;
+		await decideNextDay(7);
+		expect(trades()).toEqual(["buy 6", "buy 0.65"]);
+		expect(executedCount()).toBe(7);
+	});
+
+	it("stays pending after an expired order", async () => {
+		const { createEngine, marketData, clock, decideNextDay, trades, statuses, executedCount } =
+			setUpCounts();
+		await decideNextDay(6);
+		marketData.quoteDelayMs = 60_000;
+		await decideNextDay(7);
+		marketData.quoteDelayMs = 0;
+		clock.time += 3_600_001;
+		await createEngine().tick();
+		expect(statuses()).toEqual(["filled", "expired"]);
+		expect(executedCount()).toBe(6);
+		await decideNextDay(7);
+		expect(trades()).toEqual(["buy 6", "buy 1"]);
+		expect(executedCount()).toBe(7);
+	});
+
+	it("stays pending after a partial fill", async () => {
+		const { exchange, decideNextDay, trades, position, executedCount } = setUpCounts();
+		await decideNextDay(8);
+		exchange.partialFill = "0.4";
+		await decideNextDay(9);
+		expect(executedCount()).toBe(8);
+		exchange.partialFill = null;
+		await decideNextDay(9);
+		expect(trades()).toEqual(["buy 8", "buy 1", "buy 0.6"]);
+		expect(await position()).toBe("9");
+		expect(executedCount()).toBe(9);
+	});
+
+	it("stays pending while the change is below the exchange minimum", async () => {
+		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
+		setMinimum(150);
+		await decideNextDay(9);
+		await decideNextDay(10);
+		expect(trades()).toEqual(["buy 9"]);
+		expect(executedCount()).toBe(9);
+		await decideNextDay(11);
+		expect(trades()).toEqual(["buy 9", "buy 2"]);
+		expect(executedCount()).toBe(11);
+	});
+
+	it("creates no order when the count returns to the executed count", async () => {
+		const { engine, decideNextDay, trades, store, executedCount } = setUpCounts();
+		await decideNextDay(6);
+		engine.engageKillSwitch("test");
+		await decideNextDay(7);
+		engine.releaseKillSwitch("test");
+		await decideNextDay(6);
+		expect(trades()).toEqual(["buy 6"]);
+		expect(store.orders.size).toBe(2);
+		expect(executedCount()).toBe(6);
+	});
+
+	it("counts as traded without an order when the position is already on target", async () => {
+		const { model, decideNextDay, trades, executedCount } = setUpCounts();
+		await decideNextDay(6);
+		model.weightPerModel = 0.012;
+		await decideNextDay(5);
+		expect(trades()).toEqual(["buy 6"]);
+		expect(executedCount()).toBe(5);
+	});
+
+	it("keeps the executed count while frozen and trades the change afterwards", async () => {
+		const { model, engine, marketData, clock, exchange, store } = setUpCounts(["ETH-USDT"]);
+		model.count = 9;
+		await engine.tick();
+		model.count = 8;
+		marketData.withoutCandle = [COIN];
+		clock.time += DAY_MS + 30 * 60_000;
+		await engine.tick();
+		expect(store.cycles.size).toBe(2);
+		expect(store.getExecutedCounts()).toEqual({ [COIN]: 9 });
+		marketData.withoutCandle = [];
+		clock.time += DAY_MS;
+		await engine.tick();
+		expect(exchange.submitted.map(({ side }) => side)).toEqual(["buy", "sell"]);
+		expect(store.getExecutedCounts()).toEqual({ [COIN]: 8 });
+	});
+
+	it("starts again from 0 after a flatten", async () => {
+		const { engine, decideNextDay, trades, executedCount } = setUpCounts();
+		await decideNextDay(6);
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		expect(executedCount()).toBe(0);
+		engine.releaseKillSwitch("test");
+		await decideNextDay(6);
+		expect(trades()).toEqual(["buy 6", "sell 6", "buy 6"]);
+		expect(executedCount()).toBe(6);
+	});
+});
+
+describe("a position near the exchange minimum", () => {
+	it("is reported as dust once, and closed when it is above the minimum", async () => {
+		const { setMinimum, marketData, decideNextDay, trades, store, position } = setUpCounts();
+		await decideNextDay(1);
+		setMinimum(150);
+		for (let day = 0; day < 3; day += 1) {
+			await decideNextDay(0);
+		}
+		expect(trades()).toEqual(["buy 1"]);
+		expect(store.orders.size).toBe(1);
+		const dustEvents = store.events.filter(({ type }) => type === "dust-found");
+		expect(dustEvents.map(({ data }) => data)).toEqual([
+			{ cycleId: [...store.cycles.keys()][1], instrumentId: COIN, quantity: "1" },
+		]);
+		expect(store.getLatestCycle()?.dust).toEqual([COIN]);
+
+		marketData.fixedPrice = 160;
+		await decideNextDay(0);
+		expect(trades()).toEqual(["buy 1", "sell 1"]);
+		expect(await position()).toBe("0");
+		expect(store.getLatestCycle()?.dust).toEqual([]);
+	});
+
+	it("is not reported again after a day on which it was frozen", async () => {
+		const { model, setMinimum, createEngine, marketData, clock, store } = setUpCounts(["ETH-USDT"]);
+		const decideAfterGrace = async () => {
+			clock.time += DAY_MS;
+			await createEngine().tick();
+		};
+		clock.time += 30 * 60_000;
+		model.count = 1;
+		await decideAfterGrace();
+		setMinimum(150);
+		model.count = 0;
+		await decideAfterGrace();
+		marketData.withoutCandle = [COIN];
+		await decideAfterGrace();
+		marketData.withoutCandle = [];
+		await decideAfterGrace();
+		expect(store.cycles.size).toBe(4);
+		expect(store.events.filter(({ type }) => type === "dust-found")).toHaveLength(1);
+	});
+
+	it("is closed fully instead of leaving a remainder below the minimum", async () => {
+		const { setMinimum, decideNextDay, trades, position, executedCount } = setUpCounts();
+		await decideNextDay(5);
+		setMinimum(250);
+		await decideNextDay(2);
+		expect(trades()).toEqual(["buy 5", "sell 5"]);
+		expect(await position()).toBe("0");
+		expect(executedCount()).toBe(2);
+	});
+
+	it("stays pending when both the reduction and the remainder are below the minimum", async () => {
+		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
+		await decideNextDay(5);
+		setMinimum(350);
+		await decideNextDay(3);
+		expect(trades()).toEqual(["buy 5"]);
+		expect(executedCount()).toBe(5);
+	});
+});
+
+/** Starts with 100 of cash and three coins, at a price of 100 and with a minimum of 1. */
+function setUpShortOfCash(costs = { feeRate: "0.001", slippageRate: "0.0005" }) {
+	const model = { targets: {}, counts: {} };
+	const setup = setUp(
+		{
+			decide: () => ({
+				targets: new Map(Object.entries(model.targets)),
+				longModelCounts: new Map(Object.entries(model.counts)),
+				state: null,
+			}),
+		},
+		{ maxPositionWeight: "1", maxUnpricedWeight: "1" },
+		{
+			execution: { cashBuffer: "0", minTradeWeight: "0", driftBand: "0.2" },
+			paper: { initialCash: "100", ...costs },
+		},
+	);
+	setup.marketData.fixedPrice = 100;
+	const { clock, createEngine } = setup;
+	const decideNextDay = async (targets: Record<string, number>) => {
+		model.targets = targets;
+		model.counts = Object.fromEntries(Object.keys(targets).map((id) => [id, 1]));
+		clock.time += DAY_MS;
+		await createEngine().tick();
+	};
+	return { ...setup, decideNextDay };
+}
+
+describe("buys above the available cash", () => {
+	it("are all filled in part and stay pending until cash is there", async () => {
+		const { decideNextDay, exchange, statuses, store } = setUpShortOfCash();
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		await decideNextDay({ "BTC-USDT": 0.6, "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		const { cash, positions } = await exchange.getSnapshot();
+		expect(cash.toNumber()).toBeGreaterThanOrEqual(0);
+		expect(cash.toNumber()).toBeLessThan(0.2);
+		expect(positions.get("ETH-USDT")?.toNumber()).toBeCloseTo(0.2, 2);
+		expect(positions.get("SOL-USDT")?.toNumber()).toBeCloseTo(0.2, 2);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 1 });
+
+		await decideNextDay({ "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect(new Set(statuses())).toEqual(new Set(["filled"]));
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 0, "ETH-USDT": 1, "SOL-USDT": 1 });
+	});
+
+	it("do not count the proceeds of a coin without a quote", async () => {
+		const { decideNextDay, marketData, exchange, store } = setUpShortOfCash();
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		marketData.withoutQuote = ["BTC-USDT"];
+		await decideNextDay({ "ETH-USDT": 0.8 });
+		expect([...store.orders.values()].map(({ side, status }) => `${side} ${status}`)).toEqual([
+			"buy filled",
+			"sell rejected",
+			"buy filled",
+		]);
+		expect((await exchange.getSnapshot()).cash.toNumber()).toBeGreaterThanOrEqual(0);
+	});
+
+	it("do not count the proceeds of a frozen coin", async () => {
+		const { decideNextDay, marketData, exchange, statuses, clock } = setUpShortOfCash();
+		clock.time += 30 * 60_000;
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		marketData.withoutCandle = ["BTC-USDT"];
+		await decideNextDay({ "ETH-USDT": 0.8 });
+		expect(statuses()).toEqual(["filled", "filled"]);
+		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT", "ETH-USDT"]);
+	});
+
+	it("leave no share to a coin without a quote", async () => {
+		const { decideNextDay, marketData, exchange } = setUpShortOfCash({
+			feeRate: "0",
+			slippageRate: "0",
+		});
+		await decideNextDay({ "BTC-USDT": 0.5 });
+		marketData.withoutQuote = ["SOL-USDT"];
+		await decideNextDay({ "BTC-USDT": 0.5, "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect((await exchange.getSnapshot()).positions.get("ETH-USDT")?.toString()).toBe("0.4");
+	});
+});
+
+describe("a fill that is found later", () => {
+	it.each(["unknown", "submitting"] as const)(
+		"updates the executed count once when the order was %s",
+		async (status) => {
+			const { createEngine, clock, store, exchange, decideNextDay, trades, executedCount } =
+				setUpCounts();
+			await decideNextDay(6);
+			exchange.failure = "lost-response";
+			await decideNextDay(5);
+			exchange.failure = "none";
+			const [order] = store.getOrdersByStatus(["unknown"]);
+			if (order) {
+				store.saveOrder({ ...order, status });
+			}
+			expect(executedCount()).toBe(6);
+			const saveOrder = vi.spyOn(store, "saveOrder");
+			for (let restart = 0; restart < 3; restart += 1) {
+				clock.time += 60_000;
+				await createEngine().tick();
+			}
+			expect(executedCount()).toBe(5);
+			expect(saveOrder.mock.calls.filter(([, counts]) => counts !== undefined)).toHaveLength(1);
+			await decideNextDay(5);
+			expect(trades()).toEqual(["buy 6", "sell 1"]);
+		},
+	);
+
+	it("corrects a change that filled while a later cycle was decided", async () => {
+		const { exchange, decideNextDay, position, executedCount } = setUpCounts();
+		await decideNextDay(9);
+		exchange.hidesOutcome = true;
+		await decideNextDay(10);
+		await decideNextDay(9);
+		exchange.hidesOutcome = false;
+		await decideNextDay(9);
+		expect(await position()).toBe("9");
+		expect(executedCount()).toBe(9);
+	});
+});
+
+describe("invalid long-model counts", () => {
+	it.each([
+		[
+			"outside the universe",
+			new Map([
+				[COIN, 1],
+				["DOGE-USDT", 1],
+			]),
+		],
+		["not a whole number", new Map([[COIN, 1.5]])],
+		["missing for a target", new Map<string, number>()],
+	])("are refused when one is %s", async (_name, longModelCounts) => {
+		const { engine, store } = setUp({
+			decide: () => ({ targets: new Map([[COIN, 0.1]]), longModelCounts, state: null }),
+		});
+		await expect(engine.tick()).rejects.toThrow("long-model count");
+		expect(store.cycles.size).toBe(0);
 	});
 });

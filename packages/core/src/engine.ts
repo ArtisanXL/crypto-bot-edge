@@ -2,17 +2,29 @@ import type { TradingAccountConfig } from "./config.ts";
 import { Decimal } from "./decimal.ts";
 import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
-import { isValidQuote, midPrice } from "./market.ts";
+import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { evaluateOrder, markRiskDay } from "./risk.ts";
-import type { AccountStore, CycleRecord, LastPrices, OrderRecord } from "./store.ts";
+import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
+import type {
+	AccountEvent,
+	AccountStore,
+	CycleRecord,
+	ExecutedCounts,
+	LastPrices,
+	OrderRecord,
+	CycleSave,
+	StrategyBinding,
+	StrategyStateRecord,
+} from "./store.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
-import { assertValidTargets } from "./strategy.ts";
+import { assertValidLongModelCounts, assertValidTargets } from "./strategy.ts";
 import type { Clock } from "./time.ts";
-import { intervalMs, lastClosedOpenTime, utcDay } from "./time.ts";
+import { intervalMs, lastClosedOpenTime, utcDay, utcMonthStart } from "./time.ts";
+import type { UniverseRecord, UniverseSource } from "./universe.ts";
+import { reselectUniverse } from "./universe.ts";
 
 export interface EngineDependencies {
 	config: TradingAccountConfig;
@@ -21,6 +33,36 @@ export interface EngineDependencies {
 	exchange: Exchange;
 	store: AccountStore;
 	clock: Clock;
+	/** Needed only by a strategy with a monthly universe. */
+	universeSource?: UniverseSource;
+	/**
+	 * False only in backtests: the first breach of the drawdown limit is then recorded, but does
+	 * not engage the kill switch. Defaults to true.
+	 */
+	enforceDrawdownLimit?: boolean;
+}
+
+interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
+	/**
+	 * An instrument that is left out has 0. Undefined for a rebalance of a strategy without trend
+	 * models; a flatten always sets every count to 0.
+	 */
+	longModelCounts: ReadonlyMap<string, number> | undefined;
+	/** Every instrument that the strategy may hold after this cycle. */
+	universe: ReadonlyArray<string>;
+	/** Instruments that enter the universe in this cycle. Their executed count starts at 0. */
+	entrants: ReadonlySet<string>;
+}
+
+/** The universe to decide on, and what a reselection for it changed. */
+interface DecisionUniverse {
+	/** Null while no reselection has ever succeeded. Delisted instruments are left out. */
+	instrumentIds: ReadonlyArray<string> | null;
+	entrants: ReadonlySet<string>;
+	/** To save with the cycle. Undefined without a successful reselection. */
+	reselected?: UniverseRecord;
+	/** To record once the cycle is saved, or a failure also when the decision is postponed. */
+	event?: Pick<AccountEvent, "type" | "data">;
 }
 
 interface AccountView {
@@ -37,55 +79,129 @@ interface AccountView {
 }
 
 /** Deterministic, 32 lowercase hexadecimal characters. */
-export async function createClientOrderId(parts: ReadonlyArray<string>): Promise<string> {
-	const bytes = new TextEncoder().encode(JSON.stringify(parts));
+async function hashJson(value: JsonValue): Promise<string> {
+	const bytes = new TextEncoder().encode(JSON.stringify(value));
 	const digest = await crypto.subtle.digest("SHA-256", bytes);
 	return [...new Uint8Array(digest).slice(0, 16)]
 		.map((byte) => byte.toString(16).padStart(2, "0"))
 		.join("");
 }
 
-function assertCompleteCandles(
+/** Deterministic, 32 lowercase hexadecimal characters. */
+export async function createClientOrderId(parts: ReadonlyArray<string>): Promise<string> {
+	return hashJson([...parts]);
+}
+
+/** Gaps are allowed, because an exchange may have no candle for a time without trades. */
+function assertValidCandles(
 	instrumentId: string,
 	candles: ReadonlyArray<Candle>,
-	count: number,
-	lastOpenTime: number,
+	maxCount: number,
 	lengthMs: number,
 ): void {
-	const isComplete =
-		candles.length === count &&
+	const isValid =
+		candles.length <= maxCount &&
 		candles.every(
-			(candle, index) => candle.openTime === lastOpenTime - (count - 1 - index) * lengthMs,
+			({ openTime }, index) =>
+				openTime % lengthMs === 0 && openTime > (candles[index - 1]?.openTime ?? -Infinity),
 		);
-	if (!isComplete) {
-		throw new Error(`Incomplete candles for ${instrumentId}`);
+	if (!isValid) {
+		throw new Error(`Invalid candles for ${instrumentId}`);
 	}
+}
+
+function findPendingChanges(
+	longModelCounts: ReadonlyMap<string, number>,
+	executedCounts: ExecutedCounts,
+): Set<string> {
+	const executed = new Map(Object.entries(executedCounts));
+	return new Set(
+		[...longModelCounts.keys(), ...executed.keys()].filter(
+			(id) => (executed.has(id) ? executed.get(id) : 0) !== (longModelCounts.get(id) ?? 0),
+		),
+	);
+}
+
+/**
+ * The executed counts once a cycle is planned, before any of its orders. An instrument with an
+ * unresolved order becomes unknown, because its position may still change after planning.
+ */
+function countsAfterPlanning(input: {
+	longModelCounts: ReadonlyMap<string, number>;
+	executedCounts: ExecutedCounts;
+	isOnTarget: (instrumentId: string) => boolean;
+	uncertain: ReadonlySet<string>;
+}): ExecutedCounts {
+	const { longModelCounts, executedCounts, isOnTarget, uncertain } = input;
+	const reached = [...longModelCounts.keys(), ...Object.keys(executedCounts)].filter(isOnTarget);
+	return {
+		...executedCounts,
+		...Object.fromEntries(reached.map((id) => [id, longModelCounts.get(id) ?? 0])),
+		...Object.fromEntries([...uncertain].map((id) => [id, null])),
+	};
 }
 
 /**
  * Runs one trading account. Backtest, paper and live all use this class.
  *
- * `tick`, `cancelOpeningOrders` and `flatten` must never overlap; the host serializes them.
- * The kill switch setters are synchronous and may be called while a tick is in progress.
+ * `tick`, `cancelOpeningOrders`, `releaseKillSwitch`, `flatten` and `markDelisted` must never
+ * overlap; the host serializes them. `engageKillSwitch` is synchronous and may be called while a tick is in progress.
  */
 export class AccountEngine {
 	readonly #deps: EngineDependencies;
 
 	constructor(deps: EngineDependencies) {
+		if (deps.strategy.universe.kind === "monthly" && !deps.universeSource) {
+			throw new Error(`Strategy ${deps.strategy.id} needs a universe source`);
+		}
 		this.#deps = deps;
+	}
+
+	/** Ids of all instruments that the strategy may hold now. Empty before the first reselection. */
+	getUniverse(): Array<string> {
+		const { strategy, store } = this.#deps;
+		const instrumentIds =
+			strategy.universe.kind === "fixed"
+				? strategy.universe.instrumentIds
+				: (store.getUniverse()?.instrumentIds ?? []);
+		return this.#withoutDelisted(instrumentIds);
+	}
+
+	/**
+	 * Takes an instrument that can never trade again out of the universe for good. Its slot stays
+	 * empty until a later reselection. The host calls this after the position was settled.
+	 */
+	markDelisted(instrumentId: string): void {
+		const { store } = this.#deps;
+		const delisted = store.getDelisted();
+		if (!delisted.includes(instrumentId)) {
+			store.setDelisted([...delisted, instrumentId]);
+			this.#record("instrument-delisted", { instrumentId });
+		}
 	}
 
 	/** Safe to repeat: a closed candle is decided once, and orders are submitted once. */
 	async tick(): Promise<void> {
+		const { store } = this.#deps;
+		const wasEngaged = store.getKillSwitch().engaged;
+		if (wasEngaged) {
+			await this.#tryCancelOpeningOrders();
+		}
 		await this.#reconcileOrders();
-		await this.#loadView();
+		await this.markToMarket();
+		if (!wasEngaged && store.getKillSwitch().engaged) {
+			await this.#tryCancelOpeningOrders();
+		}
 		await this.#executePlannedOrders();
 		await this.#decide();
 	}
 
-	/** Records the account's equity for the risk limits. Makes no decision and sends no order. */
+	/**
+	 * Records the account's equity for the risk limits, as one reading for the drawdown limit. A
+	 * breach engages the kill switch. Makes no decision and sends no order.
+	 */
 	async markToMarket(): Promise<void> {
-		await this.#loadView();
+		this.#checkDrawdown(await this.#loadView());
 	}
 
 	engageKillSwitch(reason: string): void {
@@ -94,21 +210,36 @@ export class AccountEngine {
 		this.#record("kill-switch-engaged", { reason });
 	}
 
+	/** After a breach of the drawdown limit, the next valid reading becomes the new peak. */
 	releaseKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
+		if (store.getDrawdown()?.limitHit) {
+			store.setDrawdown(null);
+		}
 		store.setKillSwitch({ engaged: false, reason, changedAt: clock.now() });
 		this.#record("kill-switch-released", { reason });
 	}
 
-	/** Leaves reducing orders, such as protective stops, in place. */
+	/**
+	 * Leaves reducing orders, such as protective stops, in place. Tries every opening order, and
+	 * throws afterwards when any could not be canceled.
+	 */
 	async cancelOpeningOrders(): Promise<void> {
 		const { exchange } = this.#deps;
 		const openOrders = await exchange.getOpenOrders();
+		const failures: Array<string> = [];
 		for (const order of openOrders.filter((candidate) => !candidate.reduceOnly)) {
-			await exchange.cancelOrder(order.instrumentId, order.clientOrderId);
-			this.#record("order-cancel-requested", { clientOrderId: order.clientOrderId });
+			try {
+				await exchange.cancelOrder(order.instrumentId, order.clientOrderId);
+				this.#record("order-cancel-requested", { clientOrderId: order.clientOrderId });
+			} catch (error) {
+				failures.push(`${order.clientOrderId}: ${String(error)}`);
+			}
 		}
 		await this.#reconcileOrders();
+		if (failures.length > 0) {
+			throw new Error(`Could not cancel opening orders: ${failures.join("; ")}`);
+		}
 	}
 
 	/** Closes every position. The kill switch must be engaged first, so nothing reopens. */
@@ -121,29 +252,99 @@ export class AccountEngine {
 		const createdAt = clock.now();
 		await this.#planCycle(
 			{ id: `flatten:${createdAt}`, kind: "flatten", candleOpenTime: null, targets: {}, createdAt },
-			{ minTradeWeight: new Decimal(0), frozen: new Set() },
-			undefined,
+			{
+				minTradeWeight: new Decimal(0),
+				driftBand: new Decimal(0),
+				frozen: new Set(),
+				longModelCounts: new Map(),
+				universe: this.getUniverse(),
+				entrants: new Set(),
+			},
+			{},
 		);
 		await this.#executePlannedOrders();
+	}
+
+	/** A failure must not keep the rest of the tick from reducing positions. The next tick retries. */
+	async #tryCancelOpeningOrders(): Promise<void> {
+		try {
+			await this.cancelOpeningOrders();
+		} catch (error) {
+			this.#record("cancel-opening-orders-failed", { error: String(error) });
+		}
+	}
+
+	#checkDrawdown({ snapshot, quotes }: AccountView): void {
+		const { config, store, clock, enforceDrawdownLimit = true } = this.#deps;
+		const freshPrices = new Map(
+			[...quotes.values()].flatMap((quote) =>
+				isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs)
+					? [[quote.instrumentId, midPrice(quote)] as const]
+					: [],
+			),
+		);
+		const previous = store.getDrawdown();
+		const drawdown = markDrawdown(
+			previous,
+			readEquity(snapshot, freshPrices, previous?.quotedPrices ?? {}),
+			config.risk.maxDrawdown,
+		);
+		store.setDrawdown(drawdown);
+		if (!drawdown?.limitHit) {
+			return;
+		}
+		if (!previous?.limitHit) {
+			this.#record("drawdown-limit-hit", { ...drawdown });
+		}
+		if (enforceDrawdownLimit && !store.getKillSwitch().engaged) {
+			this.engageKillSwitch("drawdown-limit");
+		}
 	}
 
 	async #decide(): Promise<void> {
 		const { config, strategy, marketData, store, clock } = this.#deps;
 		const createdAt = clock.now();
 		const candleOpenTime = lastClosedOpenTime(createdAt, strategy.interval);
-		const id = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
-		if (store.hasCycle(id)) {
+		const lastDecisionTime = store.getLastDecisionTime();
+		if (
+			lastDecisionTime !== null &&
+			candleOpenTime <= lastClosedOpenTime(lastDecisionTime, strategy.interval)
+		) {
 			return;
 		}
-		const { universe } = strategy;
 		const lengthMs = intervalMs(strategy.interval);
+		const cycleId = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
+		const {
+			instrumentIds: universe,
+			entrants,
+			reselected,
+			event,
+		} = await this.#prepareUniverse(candleOpenTime + lengthMs);
+		if (!universe) {
+			this.#saveIdleCycle({ id: cycleId, candleOpenTime, createdAt });
+			this.#recordEvent(event);
+			return;
+		}
+		const binding: StrategyBinding = {
+			strategyId: strategy.id,
+			version: strategy.version,
+			parameterHash: await hashJson([strategy.interval, strategy.parameters]),
+		};
+		const previous = this.#loadStrategyState(binding);
+		const lastCandleTimes = new Map(Object.entries(previous?.lastCandleTimes ?? {}));
+		const candleCount = (instrumentId: string) => {
+			const lastCandleTime = lastCandleTimes.get(instrumentId);
+			return lastCandleTime === undefined
+				? strategy.history.withoutState
+				: strategy.history.withState + (candleOpenTime - lastCandleTime) / lengthMs - 1;
+		};
 		const allCandles = await Promise.all(
 			universe.map(async (instrumentId) => {
 				const series = await marketData.getCandles({
 					instrumentId,
 					interval: strategy.interval,
 					lastOpenTime: candleOpenTime,
-					count: strategy.lookback,
+					count: candleCount(instrumentId),
 				});
 				return [instrumentId, series] as const;
 			}),
@@ -158,50 +359,175 @@ export class AccountEngine {
 		}
 		if (frozen.size > universe.length / 2) {
 			this.#record("decision-postponed", { candleOpenTime, missing: [...frozen] });
+			if (!reselected) {
+				this.#recordEvent(event);
+			}
 			return;
 		}
 		for (const [instrumentId, series] of candles) {
-			assertCompleteCandles(instrumentId, series, strategy.lookback, candleOpenTime, lengthMs);
+			assertValidCandles(instrumentId, series, candleCount(instrumentId), lengthMs);
 		}
 		const decision = strategy.decide({
 			candleOpenTime,
 			universe,
 			candles,
-			state: store.getStrategyState(),
+			state: previous?.state ?? null,
 		});
-		const targets = new Map([...decision.targets].filter(([id]) => !frozen.has(id)));
-		assertValidTargets(strategy, targets);
+		const delisted = new Set(store.getDelisted());
+		const targets = new Map(
+			[...decision.targets].filter(([id]) => !frozen.has(id) && !delisted.has(id)),
+		);
+		assertValidTargets(strategy, universe, targets);
+		const longModelCounts =
+			decision.longModelCounts &&
+			new Map([...decision.longModelCounts].filter(([id]) => !delisted.has(id)));
+		if (longModelCounts) {
+			assertValidLongModelCounts(strategy, universe, longModelCounts, targets);
+		}
 		await this.#planCycle(
 			{
-				id,
+				id: cycleId,
 				kind: "rebalance",
 				candleOpenTime,
 				targets: Object.fromEntries(targets),
 				createdAt,
 			},
-			{ minTradeWeight: config.execution.minTradeWeight, frozen },
-			decision.state,
+			{
+				minTradeWeight: config.execution.minTradeWeight,
+				driftBand: config.execution.driftBand,
+				frozen,
+				longModelCounts,
+				universe,
+				entrants,
+			},
+			{
+				universe: reselected,
+				strategyState: {
+					...binding,
+					lastCandleTimes: Object.fromEntries(
+						universe.flatMap((id) => {
+							const time = candles.has(id) ? candleOpenTime : lastCandleTimes.get(id);
+							return time === undefined ? [] : [[id, time]];
+						}),
+					),
+					state: decision.state,
+				},
+			},
 		);
+		this.#recordEvent(event);
 		await this.#executePlannedOrders();
 	}
 
+	/**
+	 * Reselects a monthly universe when `closeTime`, the close of the candle to decide on, is in a
+	 * newer month than the stored one. A failure keeps the stored universe, so the next cycle retries.
+	 */
+	async #prepareUniverse(closeTime: number): Promise<DecisionUniverse> {
+		const { strategy, store, universeSource } = this.#deps;
+		const { universe } = strategy;
+		const unchanged = { instrumentIds: this.getUniverse(), entrants: new Set<string>() };
+		if (universe.kind === "fixed" || !universeSource) {
+			return unchanged;
+		}
+		const monthStart = utcMonthStart(closeTime);
+		const previous = store.getUniverse();
+		if (previous && previous.monthStart >= monthStart) {
+			return unchanged;
+		}
+		try {
+			const { universe: reselected, unavailable } = await reselectUniverse({
+				source: universeSource,
+				rule: universe.rule,
+				monthStart,
+				previous,
+				delisted: new Set(store.getDelisted()),
+			});
+			const { instrumentIds } = reselected;
+			const old = previous?.instrumentIds ?? [];
+			const added = instrumentIds.filter((id) => !old.includes(id));
+			const dropped = old.filter((id) => !instrumentIds.includes(id));
+			return {
+				instrumentIds,
+				entrants: new Set(added),
+				reselected,
+				event: {
+					type: "universe-reselected",
+					data: {
+						monthStart,
+						universe: instrumentIds,
+						added,
+						dropped,
+						unavailable: [...unavailable],
+					},
+				},
+			};
+		} catch (error) {
+			return {
+				...unchanged,
+				instrumentIds: previous && unchanged.instrumentIds,
+				event: { type: "reselection-failed", data: { monthStart, error: String(error) } },
+			};
+		}
+	}
+
+	/** Marks a candle as decided without any order, because there is no universe to decide on. */
+	#saveIdleCycle(cycle: Pick<CycleRecord, "id" | "candleOpenTime" | "createdAt">): void {
+		const { store } = this.#deps;
+		const dust = store.getLatestCycle()?.dust ?? [];
+		store.saveCycle({ cycle: { ...cycle, kind: "rebalance", targets: {}, dust }, orders: [] });
+	}
+
+	#withoutDelisted(instrumentIds: ReadonlyArray<string>): Array<string> {
+		const delisted = new Set(this.#deps.store.getDelisted());
+		return instrumentIds.filter((id) => !delisted.has(id));
+	}
+
+	/** Null when there is no state, or when another strategy, version or configuration wrote it. */
+	#loadStrategyState(binding: StrategyBinding): StrategyStateRecord | null {
+		const record = this.#deps.store.getStrategyState();
+		const isUsable =
+			record?.strategyId === binding.strategyId &&
+			record.version === binding.version &&
+			record.parameterHash === binding.parameterHash;
+		return isUsable ? record : null;
+	}
+
 	async #planCycle(
-		cycle: CycleRecord,
-		planning: Pick<PlanInput, "minTradeWeight" | "frozen">,
-		strategyState: JsonValue | undefined,
+		cycleToPlan: Omit<CycleRecord, "dust">,
+		planning: CyclePlanning,
+		saved: Pick<CycleSave, "strategyState" | "universe">,
 	): Promise<void> {
-		const { config, store } = this.#deps;
-		const view = await this.#loadView();
-		const trades = planTrades({
-			targets: new Map(Object.entries(cycle.targets)),
+		const { config, store, clock } = this.#deps;
+		const { longModelCounts, universe, entrants, ...limits } = planning;
+		const view = await this.#loadView(universe);
+		const targets = new Map(Object.entries(cycleToPlan.targets));
+		const executedCounts: ExecutedCounts = Object.fromEntries(
+			Object.entries(store.getExecutedCounts()).filter(([id]) => !entrants.has(id)),
+		);
+		const uncertain = new Set(
+			store.getOrdersByStatus(UNRESOLVED_STATUSES).map((order) => order.instrumentId),
+		);
+		const freshQuotes = [...view.quotes.values()].filter((quote) =>
+			isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs),
+		);
+		const plan = planTrades({
+			targets,
 			snapshot: view.snapshot,
 			instruments: view.instruments,
 			prices: view.lastPrices,
+			quotes: view.quotes,
+			executable: new Set(freshQuotes.map((quote) => quote.instrumentId)),
+			feeRate: config.paper.feeRate,
+			slippageRate: config.paper.slippageRate,
 			cashBuffer: config.execution.cashBuffer,
-			...planning,
-		}).filter((trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId));
+			pending: longModelCounts ? findPendingChanges(longModelCounts, executedCounts) : new Set(),
+			...limits,
+		});
+		const knownDust = new Set(store.getLatestCycle()?.dust);
+		const frozenDust = [...knownDust].filter((id) => planning.frozen.has(id));
+		const cycle: CycleRecord = { ...cycleToPlan, dust: [...plan.dust, ...frozenDust] };
 		const orders = await Promise.all(
-			trades.map(async (trade): Promise<OrderRecord> => ({
+			plan.trades.map(async (trade): Promise<OrderRecord> => ({
 				clientOrderId: await createClientOrderId([
 					config.id,
 					cycle.id,
@@ -218,6 +544,11 @@ export class AccountEngine {
 				filledQuantity: "0",
 				averagePrice: null,
 				fee: "0",
+				...(longModelCounts &&
+					trade.reachesTarget &&
+					!uncertain.has(trade.instrumentId) && {
+						executedCount: longModelCounts.get(trade.instrumentId) ?? 0,
+					}),
 				createdAt: cycle.createdAt,
 				updatedAt: cycle.createdAt,
 			})),
@@ -225,7 +556,17 @@ export class AccountEngine {
 		const superseded = store
 			.getOrdersByStatus(["planned"])
 			.map((order) => this.#withChanges(order, { status: "expired", reason: "superseded" }));
-		store.saveCycle({ cycle, orders: [...superseded, ...orders], strategyState });
+		const isOnTarget = (id: string) =>
+			plan.onTarget.has(id) ||
+			(!planning.frozen.has(id) && !targets.has(id) && !view.snapshot.positions.has(id));
+		store.saveCycle({
+			cycle,
+			orders: [...superseded, ...orders],
+			...saved,
+			executedCounts:
+				longModelCounts &&
+				countsAfterPlanning({ longModelCounts, executedCounts, isOnTarget, uncertain }),
+		});
 		for (const order of superseded) {
 			this.#recordOrderUpdate(order);
 		}
@@ -236,6 +577,10 @@ export class AccountEngine {
 		});
 		for (const instrumentId of planning.frozen) {
 			this.#record("instrument-frozen", { cycleId: cycle.id, instrumentId });
+		}
+		for (const instrumentId of [...plan.dust].filter((id) => !knownDust.has(id))) {
+			const quantity = view.snapshot.positions.get(instrumentId)?.toString() ?? "0";
+			this.#record("dust-found", { cycleId: cycle.id, instrumentId, quantity });
 		}
 	}
 
@@ -304,10 +649,10 @@ export class AccountEngine {
 	}
 
 	/** Reads the account from the exchange, and records its equity and the newest prices. */
-	async #loadView(): Promise<AccountView> {
-		const { config, strategy, marketData, exchange, store, clock } = this.#deps;
+	async #loadView(universe: ReadonlyArray<string> = this.getUniverse()): Promise<AccountView> {
+		const { config, marketData, exchange, store, clock } = this.#deps;
 		const snapshot = await exchange.getSnapshot();
-		const instrumentIds = [...new Set([...strategy.universe, ...snapshot.positions.keys()])];
+		const instrumentIds = [...new Set([...universe, ...snapshot.positions.keys()])];
 		const [instruments, allQuotes] = await Promise.all([
 			marketData.getInstruments(instrumentIds),
 			marketData.getQuotes(instrumentIds),
@@ -365,9 +710,23 @@ export class AccountEngine {
 
 	#updateOrder(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {
 		const updated = this.#withChanges(order, changes);
-		this.#deps.store.saveOrder(updated);
+		this.#deps.store.saveOrder(updated, this.#countsAfterFill(updated));
 		this.#recordOrderUpdate(updated);
 		return updated;
+	}
+
+	/** An order of an earlier cycle must not replace a count set by a later cycle. */
+	#countsAfterFill(order: OrderRecord): ExecutedCounts | undefined {
+		const { store } = this.#deps;
+		if (
+			order.executedCount === undefined ||
+			order.status !== "filled" ||
+			new Decimal(order.filledQuantity).lt(order.quantity) ||
+			order.cycleId !== store.getLatestCycle()?.id
+		) {
+			return undefined;
+		}
+		return { ...store.getExecutedCounts(), [order.instrumentId]: order.executedCount };
 	}
 
 	#withChanges(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {
@@ -387,6 +746,12 @@ export class AccountEngine {
 			averagePrice: order.averagePrice,
 			fee: order.fee,
 		});
+	}
+
+	#recordEvent(event: Pick<AccountEvent, "type" | "data"> | undefined): void {
+		if (event) {
+			this.#record(event.type, event.data);
+		}
 	}
 
 	#record(type: string, data: Record<string, JsonValue>): void {

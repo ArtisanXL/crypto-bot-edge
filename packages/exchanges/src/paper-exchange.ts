@@ -7,8 +7,12 @@ import type {
 	MarketOrder,
 	OrderReport,
 	Quote,
+	Valuation,
 } from "@crypto-bot-edge/core";
-import { Decimal, isValidQuote, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
+import { Decimal, expectedFillPrice, isValidQuote, midPrice } from "@crypto-bot-edge/core";
+
+/** Fraction of the last price that a delisted position is settled at. An assumption. */
+export const SETTLEMENT_PRICE_RATE = new Decimal("0.9");
 
 /** Decimal values are stored as strings. */
 export interface PaperLedger {
@@ -102,15 +106,19 @@ export class PaperExchange implements Exchange {
 		const quantities = new Map(
 			Object.entries(positions).map(([id, quantity]) => [id, new Decimal(quantity)]),
 		);
+		const valuations = new Map<string, Valuation>();
 		let equity = new Decimal(cash);
 		for (const [id, quantity] of quantities) {
-			const price = quotedPrices.get(id) ?? storedPrices[id]?.price;
-			if (price === undefined) {
+			const quotedPrice = quotedPrices.get(id);
+			const knownPrice = quotedPrice ?? storedPrices[id]?.price;
+			if (knownPrice === undefined) {
 				throw new Error(`No price for ${id}`);
 			}
+			const price = new Decimal(knownPrice);
+			valuations.set(id, { price, hasQuote: quotedPrice !== undefined });
 			equity = equity.plus(quantity.times(price));
 		}
-		return { equity, cash: new Decimal(cash), positions: quantities };
+		return { equity, cash: new Decimal(cash), positions: quantities, valuations };
 	}
 
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {
@@ -140,6 +148,42 @@ export class PaperExchange implements Exchange {
 
 	async cancelOrder(_instrumentId: string, _clientOrderId: string): Promise<void> {}
 
+	/**
+	 * Closes the whole position in a delisted spot instrument at a loss, less the fee, whatever its
+	 * size. `settlementId` is stored as the client order id. Returns null without a position, and
+	 * throws without a last price.
+	 */
+	async settleDelisted(instrumentId: string, settlementId: string): Promise<OrderReport | null> {
+		const { store, lastPrices, feeRate } = this.#options;
+		const ledger = this.#ledger();
+		const { [instrumentId]: quantity, ...positions } = ledger.positions;
+		if (quantity === undefined) {
+			return null;
+		}
+		const lastPrice = lastPrices.getLastPrices()[instrumentId]?.price;
+		if (lastPrice === undefined) {
+			throw new Error(`No price for ${instrumentId}`);
+		}
+		const price = SETTLEMENT_PRICE_RATE.times(lastPrice);
+		const value = price.times(quantity);
+		const fee = value.times(feeRate);
+		const settled: PaperOrder = {
+			clientOrderId: settlementId,
+			instrumentId,
+			reduceOnly: true,
+			status: "filled",
+			filledQuantity: quantity,
+			averagePrice: price.toString(),
+			fee: fee.toString(),
+			reason: "delisted",
+		};
+		store.commit(settled, {
+			cash: new Decimal(ledger.cash).plus(value).minus(fee).toString(),
+			positions,
+		});
+		return toReport(settled);
+	}
+
 	#ledger(): PaperLedger {
 		const { store, initialCash } = this.#options;
 		return store.getLedger() ?? { cash: initialCash.toString(), positions: {} };
@@ -165,13 +209,7 @@ export class PaperExchange implements Exchange {
 		const ledger = this.#ledger();
 		const position = new Decimal(ledger.positions[order.instrumentId] ?? 0);
 		const isBuy = order.side === "buy";
-		const price = roundToWorseTick(
-			isBuy
-				? quote.ask.times(slippageRate.plus(1))
-				: quote.bid.times(new Decimal(1).minus(slippageRate)),
-			instrument.tickSize,
-			order.side,
-		);
+		const price = expectedFillPrice(quote, order.side, slippageRate, instrument.tickSize);
 		const value = price.times(order.quantity);
 		const fee = value.times(feeRate);
 		const cash = isBuy

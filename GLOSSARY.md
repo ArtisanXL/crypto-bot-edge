@@ -18,6 +18,10 @@ _Avoid_: Watchlist, symbols
 The scheduled rebuild of a universe by a written rule that uses only data available at that moment.
 _Avoid_: Rebalance, coin picking
 
+**Strategy state**:
+What a strategy remembers between decisions. Only the strategy, version and parameters that wrote it may use it, and it can be rebuilt from closed candles.
+_Avoid_: Memory, cache
+
 **Trend basket**:
 A long-only strategy that holds a basket of coins, each only while its trend models are long. Also called "trend bucket" by the owner.
 _Avoid_: Trend-strength buckets
@@ -29,6 +33,22 @@ _Avoid_: Signal, indicator
 **Target portfolio**:
 The weights, as fractions of equity, that a strategy wants to hold. Whatever is not listed is held as cash.
 _Avoid_: Signal, allocation
+
+**Executed count**:
+The number of long trend models that an instrument was last traded to. It is stored, starts at 0 for an instrument that enters the universe, and is unknown while an unresolved order makes the position uncertain.
+_Avoid_: Filled count, position count
+
+**Pending change**:
+A difference between the current number of long trend models and the executed count. It trades to the current target in every cycle until an order fills completely or the position is already on target.
+_Avoid_: Unresolved order, open signal
+
+**Drift band**:
+The largest gap between a position and its target, as a fraction of the target, that is left alone while no change is pending.
+_Avoid_: Threshold, tolerance
+
+**Available cash**:
+The cash that the buys of one cycle may use: cash on the account plus the expected net proceeds of sales that can execute now, less the cash buffer.
+_Avoid_: Balance, free margin
 
 **Closed candle**:
 A candle whose full interval has passed in UTC. It is the only price history a strategy may see.
@@ -67,6 +87,14 @@ _Avoid_: Pending order, failed order
 **Dust**:
 A position with a zero target that is too small for the exchange to accept a sell order.
 _Avoid_: Leftover, residue
+
+**Halted instrument**:
+An instrument that cannot be traded in a backtest because its newest daily candle or its trades in the fill window are missing. It keeps its last price. After eight missing daily candles in a row it counts as delisted.
+_Avoid_: Frozen (which is the engine's response to a missing candle), suspended
+
+**Settlement**:
+The forced close of a position in a delisted instrument at a loss, made by the simulated exchange and not by an order.
+_Avoid_: Liquidation, sale
 
 ### Protecting
 

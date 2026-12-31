@@ -1,6 +1,7 @@
 import type { OrderSide } from "./exchange.ts";
-import type { RiskDay } from "./risk.ts";
+import type { DrawdownState, RiskDay } from "./risk.ts";
 import type { JsonValue } from "./strategy.ts";
+import type { UniverseRecord } from "./universe.ts";
 
 /**
  * - `planned`: waiting for the risk layer.
@@ -34,6 +35,11 @@ export interface OrderRecord {
 	filledQuantity: string;
 	averagePrice: string | null;
 	fee: string;
+	/**
+	 * Long-model count that the instrument reaches when this order fills completely. Absent in a
+	 * rebalance of a strategy without counts, or when this order alone does not reach the target.
+	 */
+	executedCount?: number;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -44,6 +50,8 @@ export interface CycleRecord {
 	/** Open time of the candle that was decided on, or null for a flatten. */
 	candleOpenTime: number | null;
 	targets: Record<string, number>;
+	/** Instruments held as dust, by id. Absent in cycles saved before dust was tracked. */
+	dust?: Array<string>;
 	createdAt: number;
 }
 
@@ -69,13 +77,42 @@ export interface LastPrice {
 /** Last prices by instrument id. */
 export type LastPrices = Record<string, LastPrice>;
 
+/**
+ * Long-model count last traded to, by instrument id. Absent means 0. Null means unknown, so
+ * the next cycle trades to its target whatever the count is.
+ */
+export type ExecutedCounts = Record<string, number | null>;
+
+/** Identifies what wrote a strategy state. */
+export interface StrategyBinding {
+	strategyId: string;
+	version: string;
+	/** Hash of the candle interval and the strategy's parameters. */
+	parameterHash: string;
+}
+
+/** Strategy state, bound to the strategy that wrote it. */
+export interface StrategyStateRecord extends StrategyBinding {
+	/**
+	 * Open time (UTC epoch ms) of the newest candle that the state includes, by instrument id.
+	 * It stays behind while an instrument is frozen.
+	 */
+	lastCandleTimes: Record<string, number>;
+	/** Value returned by the strategy. */
+	state: JsonValue;
+}
+
 /** Everything that one cycle changes, saved as a unit. */
 export interface CycleSave {
 	cycle: CycleRecord;
 	/** New orders, and existing orders that the cycle changes. */
 	orders: ReadonlyArray<OrderRecord>;
 	/** Leave undefined to keep the stored state. */
-	strategyState?: JsonValue | undefined;
+	strategyState?: StrategyStateRecord | undefined;
+	/** Replaces all executed counts. Leave undefined to keep them. */
+	executedCounts?: ExecutedCounts | undefined;
+	/** Leave undefined to keep the stored universe. */
+	universe?: UniverseRecord | undefined;
 }
 
 /**
@@ -87,11 +124,23 @@ export interface AccountStore {
 	setKillSwitch(state: KillSwitchState): void;
 	getRiskDay(): RiskDay | null;
 	setRiskDay(day: RiskDay): void;
+	getDrawdown(): DrawdownState | null;
+	/** Null clears it, so that the next valid reading becomes the new peak. */
+	setDrawdown(drawdown: DrawdownState | null): void;
 	getLastPrices(): LastPrices;
 	/** Replaces all last prices. */
 	setLastPrices(prices: LastPrices): void;
-	getStrategyState(): JsonValue;
-	hasCycle(id: string): boolean;
+	/** Null without a saved one. State saved before it was bound to a strategy is ignored. */
+	getStrategyState(): StrategyStateRecord | null;
+	getExecutedCounts(): ExecutedCounts;
+	/** Null before the first reselection. A fixed universe is never stored. */
+	getUniverse(): UniverseRecord | null;
+	/** Ids of instruments that can never trade again. */
+	getDelisted(): Array<string>;
+	/** Replaces all delisted instruments. */
+	setDelisted(instrumentIds: ReadonlyArray<string>): void;
+	/** Creation time of the newest cycle that decided a candle, UTC epoch ms. */
+	getLastDecisionTime(): number | null;
 	getLatestCycle(): CycleRecord | null;
 	/** Saves everything or, when it throws, nothing. Throws when the cycle already exists. */
 	saveCycle(save: CycleSave): void;
@@ -99,7 +148,11 @@ export interface AccountStore {
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord>;
 	/** Newest first. */
 	getRecentOrders(limit: number): Array<OrderRecord>;
-	saveOrder(order: OrderRecord): void;
+	/**
+	 * Saves everything or, when it throws, nothing. `executedCounts` replaces all executed
+	 * counts; leave it undefined to keep them.
+	 */
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void;
 	appendEvent(event: AccountEvent): void;
 }
 
@@ -112,8 +165,12 @@ export class MemoryAccountStore implements AccountStore {
 	readonly orders = new Map<string, OrderRecord>();
 	#killSwitch = NO_KILL_SWITCH;
 	#riskDay: RiskDay | null = null;
+	#drawdown: DrawdownState | null = null;
 	#lastPrices: LastPrices = {};
-	#strategyState: JsonValue = null;
+	#strategyState: StrategyStateRecord | null = null;
+	#executedCounts: ExecutedCounts = {};
+	#universe: UniverseRecord | null = null;
+	#delisted: Array<string> = [];
 
 	getKillSwitch(): KillSwitchState {
 		return structuredClone(this.#killSwitch);
@@ -131,6 +188,14 @@ export class MemoryAccountStore implements AccountStore {
 		this.#riskDay = structuredClone(day);
 	}
 
+	getDrawdown(): DrawdownState | null {
+		return structuredClone(this.#drawdown);
+	}
+
+	setDrawdown(drawdown: DrawdownState | null): void {
+		this.#drawdown = structuredClone(drawdown);
+	}
+
 	getLastPrices(): LastPrices {
 		return structuredClone(this.#lastPrices);
 	}
@@ -139,12 +204,31 @@ export class MemoryAccountStore implements AccountStore {
 		this.#lastPrices = structuredClone(prices);
 	}
 
-	getStrategyState(): JsonValue {
+	getStrategyState(): StrategyStateRecord | null {
 		return structuredClone(this.#strategyState);
 	}
 
-	hasCycle(id: string): boolean {
-		return this.cycles.has(id);
+	getExecutedCounts(): ExecutedCounts {
+		return structuredClone(this.#executedCounts);
+	}
+
+	getUniverse(): UniverseRecord | null {
+		return structuredClone(this.#universe);
+	}
+
+	getDelisted(): Array<string> {
+		return [...this.#delisted];
+	}
+
+	setDelisted(instrumentIds: ReadonlyArray<string>): void {
+		this.#delisted = [...instrumentIds];
+	}
+
+	getLastDecisionTime(): number | null {
+		return (
+			[...this.cycles.values()].findLast(({ candleOpenTime }) => candleOpenTime !== null)
+				?.createdAt ?? null
+		);
 	}
 
 	getLatestCycle(): CycleRecord | null {
@@ -152,7 +236,7 @@ export class MemoryAccountStore implements AccountStore {
 	}
 
 	saveCycle(save: CycleSave): void {
-		const { cycle, orders, strategyState } = structuredClone(save);
+		const { cycle, orders, strategyState, executedCounts, universe } = structuredClone(save);
 		if (this.cycles.has(cycle.id)) {
 			throw new Error(`Cycle ${cycle.id} already exists`);
 		}
@@ -163,6 +247,8 @@ export class MemoryAccountStore implements AccountStore {
 		if (strategyState !== undefined) {
 			this.#strategyState = strategyState;
 		}
+		this.#executedCounts = executedCounts ?? this.#executedCounts;
+		this.#universe = universe ?? this.#universe;
 	}
 
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord> {
@@ -175,8 +261,10 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone([...this.orders.values()].toReversed().slice(0, limit));
 	}
 
-	saveOrder(order: OrderRecord): void {
-		this.orders.set(order.clientOrderId, structuredClone(order));
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void {
+		const saved = structuredClone({ order, executedCounts });
+		this.orders.set(order.clientOrderId, saved.order);
+		this.#executedCounts = saved.executedCounts ?? this.#executedCounts;
 	}
 
 	appendEvent(event: AccountEvent): void {

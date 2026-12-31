@@ -29,12 +29,16 @@ export const tradingAccountConfigSchema = z.strictObject({
 		maxPositionWeight: decimalBetween(0, 1).prefault("0.2"),
 		maxGrossExposure: decimalBetween(0, 1).prefault("1"),
 		maxDailyLoss: decimalBetween(0.0001, 1).prefault("0.03"),
+		/** Capped at 20%, the largest loss the owner accepts. */
+		maxDrawdown: decimalBetween(0.0001, 0.2).prefault("0.2"),
 		maxQuoteAgeMs: z.int().positive().default(30_000),
 		maxUnpricedWeight: decimalBetween(0, 1).prefault("0"),
 	}),
 	execution: z.strictObject({
 		cashBuffer: decimalBetween(0, 0.5).prefault("0.01"),
 		minTradeWeight: decimalBetween(0, 0.5).prefault("0.01"),
+		/** Largest drift from the target, as a fraction of the target, that is not traded. */
+		driftBand: decimalBetween(0, 0.5).prefault("0"),
 		/** How long planned orders of a rebalance may wait for submission. */
 		planTtlMs: z.int().positive().default(3_600_000),
 		/** How long a decision waits for missing candles, counted from the close of the candle. */

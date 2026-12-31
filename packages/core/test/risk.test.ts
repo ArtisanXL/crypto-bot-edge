@@ -27,12 +27,14 @@ function context(
 			maxPositionWeight: new Decimal("0.2"),
 			maxGrossExposure: new Decimal("0.5"),
 			maxDailyLoss: new Decimal("0.03"),
+			maxDrawdown: new Decimal("0.2"),
 			maxQuoteAgeMs: 30_000,
 			maxUnpricedWeight: new Decimal(0),
 		},
 		snapshot: {
 			equity: new Decimal(1000),
 			cash: new Decimal(1000),
+			valuations: new Map(),
 			positions: new Map(
 				Object.entries(positions).map(([id, quantity]) => [id, new Decimal(quantity)]),
 			),
@@ -119,7 +121,12 @@ describe("evaluateOrder", () => {
 	it("refuses invalid quantities and accounts without equity", () => {
 		expect(check("buy", 0, context({}))).toBe("invalid-quantity");
 		expect(check("buy", Number.NaN, context({}))).toBe("invalid-quantity");
-		const empty = { equity: new Decimal(0), cash: new Decimal(0), positions: new Map() };
+		const empty = {
+			equity: new Decimal(0),
+			cash: new Decimal(0),
+			positions: new Map(),
+			valuations: new Map(),
+		};
 		expect(check("buy", 1, context({}, { snapshot: empty }))).toBe("no-equity");
 	});
 });

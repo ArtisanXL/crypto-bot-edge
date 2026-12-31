@@ -3,12 +3,15 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
-	JsonValue,
+	DrawdownState,
+	ExecutedCounts,
 	KillSwitchState,
 	LastPrices,
 	OrderRecord,
 	OrderStatus,
 	RiskDay,
+	StrategyStateRecord,
+	UniverseRecord,
 } from "@crypto-bot-edge/core";
 import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
 
@@ -20,6 +23,9 @@ const MIGRATIONS = [
 	CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
 	CREATE TABLE paper_orders (client_order_id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
 ];
+
+/** The first release kept unbound state under `strategy-state`, which a rollback still reads. */
+const STRATEGY_STATE_KEY = "bound-strategy-state";
 
 export function migrate(storage: DurableObjectStorage): void {
 	storage.transactionSync(() => {
@@ -66,6 +72,18 @@ export class SqlAccountStore implements AccountStore {
 		this.#storage.kv.put("risk-day", day);
 	}
 
+	getDrawdown(): DrawdownState | null {
+		return this.#storage.kv.get<DrawdownState>("drawdown") ?? null;
+	}
+
+	setDrawdown(drawdown: DrawdownState | null): void {
+		if (drawdown) {
+			this.#storage.kv.put("drawdown", drawdown);
+		} else {
+			this.#storage.kv.delete("drawdown");
+		}
+	}
+
 	getLastPrices(): LastPrices {
 		return this.#storage.kv.get<LastPrices>("last-prices") ?? {};
 	}
@@ -74,12 +92,34 @@ export class SqlAccountStore implements AccountStore {
 		this.#storage.kv.put("last-prices", prices);
 	}
 
-	getStrategyState(): JsonValue {
-		return this.#storage.kv.get<JsonValue>("strategy-state") ?? null;
+	getStrategyState(): StrategyStateRecord | null {
+		return this.#storage.kv.get<StrategyStateRecord>(STRATEGY_STATE_KEY) ?? null;
 	}
 
-	hasCycle(id: string): boolean {
-		return this.#storage.sql.exec("SELECT 1 FROM cycles WHERE id = ?", id).toArray().length > 0;
+	getExecutedCounts(): ExecutedCounts {
+		return this.#storage.kv.get<ExecutedCounts>("executed-counts") ?? {};
+	}
+
+	getUniverse(): UniverseRecord | null {
+		return this.#storage.kv.get<UniverseRecord>("universe") ?? null;
+	}
+
+	getDelisted(): Array<string> {
+		return this.#storage.kv.get<Array<string>>("delisted-instruments") ?? [];
+	}
+
+	setDelisted(instrumentIds: ReadonlyArray<string>): void {
+		this.#storage.kv.put("delisted-instruments", [...instrumentIds]);
+	}
+
+	getLastDecisionTime(): number | null {
+		const [row] = this.#storage.sql
+			.exec<{ createdAt: number }>(
+				`SELECT json_extract(body, '$.createdAt') AS createdAt FROM cycles
+				WHERE json_extract(body, '$.candleOpenTime') IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+			)
+			.toArray();
+		return row?.createdAt ?? null;
 	}
 
 	getLatestCycle(): CycleRecord | null {
@@ -89,7 +129,7 @@ export class SqlAccountStore implements AccountStore {
 		return row ? parseBody<CycleRecord>(row) : null;
 	}
 
-	saveCycle({ cycle, orders, strategyState }: CycleSave): void {
+	saveCycle({ cycle, orders, strategyState, executedCounts, universe }: CycleSave): void {
 		this.#storage.transactionSync(() => {
 			this.#storage.sql.exec(
 				"INSERT INTO cycles (id, body) VALUES (?, ?)",
@@ -99,8 +139,14 @@ export class SqlAccountStore implements AccountStore {
 			for (const order of orders) {
 				this.saveOrder(order);
 			}
+			if (universe !== undefined) {
+				this.#storage.kv.put("universe", universe);
+			}
 			if (strategyState !== undefined) {
-				this.#storage.kv.put("strategy-state", strategyState);
+				this.#storage.kv.put(STRATEGY_STATE_KEY, strategyState);
+			}
+			if (executedCounts !== undefined) {
+				this.#storage.kv.put("executed-counts", executedCounts);
 			}
 		});
 	}
@@ -122,14 +168,19 @@ export class SqlAccountStore implements AccountStore {
 			.map((row) => parseBody<OrderRecord>(row));
 	}
 
-	saveOrder(order: OrderRecord): void {
-		this.#storage.sql.exec(
-			`INSERT INTO orders (client_order_id, status, body) VALUES (?, ?, ?)
-			ON CONFLICT (client_order_id) DO UPDATE SET status = excluded.status, body = excluded.body`,
-			order.clientOrderId,
-			order.status,
-			JSON.stringify(order),
-		);
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.sql.exec(
+				`INSERT INTO orders (client_order_id, status, body) VALUES (?, ?, ?)
+				ON CONFLICT (client_order_id) DO UPDATE SET status = excluded.status, body = excluded.body`,
+				order.clientOrderId,
+				order.status,
+				JSON.stringify(order),
+			);
+			if (executedCounts !== undefined) {
+				this.#storage.kv.put("executed-counts", executedCounts);
+			}
+		});
 	}
 
 	appendEvent(event: AccountEvent): void {

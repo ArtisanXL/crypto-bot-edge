@@ -1,5 +1,7 @@
+import type { CandidateList, UniverseCandidate } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal } from "@crypto-bot-edge/core";
 import type { RecordedInstrument } from "@crypto-bot-edge/exchanges";
+import { MAX_MISSING_CANDLES } from "@crypto-bot-edge/exchanges";
 import { z } from "zod";
 
 const time = z.int().positive();
@@ -67,4 +69,38 @@ export function toRecordedInstruments(
 			quoteVolume,
 		})),
 	}));
+}
+
+/**
+ * Lists the instruments that a reselection at `monthStart`, UTC epoch ms, may choose from, with
+ * nothing from that time on. An instrument that can no longer return is unavailable. Ids have the
+ * form `BASE-QUOTE`, followed by `:` and the listing date when the ticker was used before.
+ */
+export function listCandidates(
+	instruments: Dataset["instruments"],
+	monthStart: number,
+): CandidateList {
+	const recorded = instruments
+		.filter(({ listedAt }) => listedAt < monthStart)
+		.map(({ id, listedAt, candles }): UniverseCandidate => {
+			const [pair = ""] = id.split(":");
+			const separator = pair.lastIndexOf("-");
+			return {
+				instrumentId: id,
+				marketType: "spot",
+				baseAsset: pair.slice(0, separator),
+				quoteAsset: pair.slice(separator + 1),
+				listedAt,
+				dailyQuoteVolumes: candles
+					.filter(([openTime]) => openTime < monthStart)
+					.map(([openTime, , , , , , quoteVolume]) => ({ openTime, quoteVolume })),
+			};
+		});
+	const firstMissing = monthStart - (MAX_MISSING_CANDLES + 1) * DAY_MS;
+	const isDelisted = ({ dailyQuoteVolumes }: UniverseCandidate) =>
+		(dailyQuoteVolumes.at(-1)?.openTime ?? -Infinity) < firstMissing;
+	return {
+		candidates: recorded.filter((candidate) => !isDelisted(candidate)),
+		unavailable: recorded.filter(isDelisted).map(({ instrumentId }) => instrumentId),
+	};
 }

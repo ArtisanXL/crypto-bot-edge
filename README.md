@@ -29,6 +29,8 @@ pnpm backtest
 
 The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. It replays a small file of made-up prices, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
+A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC. `haltedDays` in the report is the number of halted days, summed over coins.
+
 ## Download real prices
 
 `pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. For every coin that the monthly rule ever selected in the backtest period, and for Bitcoin, it adds the 5-minute candles from 00:05 to 00:35 UTC, which set the fill prices. It checks every file against its published checksum and writes no dataset when a file is damaged or a candle makes no sense. Run it again to resume: finished files are not downloaded twice. A pair that misses more than 7 days, or whose ticker was reused for another coin, becomes two instruments. The archive has no tick and lot sizes, so they are estimated from the decimals of the prices and volumes. The files stay on your computer and are ignored by git.
@@ -61,7 +63,7 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 | `GET /accounts` | List trading account ids |
 | `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders |
 | `POST /accounts/:id/engage-kill-switch` | Cancel and block opening orders. Positions stay open. |
-| `POST /accounts/:id/release-kill-switch` | Allow opening orders again |
+| `POST /accounts/:id/release-kill-switch` | Allow opening orders again. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
 | `POST /accounts/:id/flatten` | Engage the kill switch and close every position |
 
 ## Risk limits
@@ -73,10 +75,13 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxPositionWeight` | 20% | Largest position in one instrument, as a share of equity |
 | `maxGrossExposure` | 100% | Largest sum of all positions, so no leverage |
 | `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
+| `maxDrawdown` | 20% | Fall in equity from its peak that engages the kill switch until the owner releases it. A higher value is refused. |
 | `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
 | `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
 
 A position without a fresh price counts toward the limits at its last stored price, however old that price is. Without a stored price, it stops all opening orders. An order that opens a position always needs a fresh price of its own.
+
+The drawdown limit needs two checks in a row at or below it, and the peak rises only to a level that two checks in a row reached, so one bad price changes neither. The peak does not rise while a position has no fresh price. The status shows the peak and whether the limit was hit. A backtest records the first breach as `drawdownLimitHitAt` and trades on.
 
 A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position.
 

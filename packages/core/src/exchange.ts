@@ -27,12 +27,21 @@ export interface OrderReport {
 	reason: string | null;
 }
 
+/** How equity values one position. */
+export interface Valuation {
+	price: Decimal;
+	/** False when the price is only the last known one. */
+	hasQuote: boolean;
+}
+
 export interface AccountSnapshot {
 	/** Total value in the quote asset, including unrealized profit and loss. */
 	equity: Decimal;
 	cash: Decimal;
 	/** Signed base asset quantity by instrument id. Negative is short. Zero positions are omitted. */
 	positions: ReadonlyMap<string, Decimal>;
+	/** One entry per position. */
+	valuations: ReadonlyMap<string, Valuation>;
 }
 
 /** Trading side of one exchange account. The exchange is the source of truth for all of it. */

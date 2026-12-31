@@ -17,6 +17,9 @@ const FILL_WINDOW_START_MS = 5 * MINUTE_MS;
 /** Length of the candles that the fill price is made of. */
 export const FILL_CANDLE_MS = 5 * MINUTE_MS;
 
+/** Longest run of missing daily candles after which an instrument can still return. */
+export const MAX_MISSING_CANDLES = 7;
+
 /** Traded volume of one 5-minute candle. */
 export interface RecordedVolume {
 	/** UTC epoch ms, inclusive. */
@@ -93,7 +96,6 @@ export class RecordedMarketData implements MarketData {
 		return instrumentIds.map((id) => this.#get(id).instrument);
 	}
 
-	/** Returns only the candles that were recorded, so the result can be shorter than requested. */
 	async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		const { instrumentId, interval, lastOpenTime, count } = request;
 		if (interval !== "1d") {
@@ -102,10 +104,9 @@ export class RecordedMarketData implements MarketData {
 		if (lastOpenTime > lastClosedOpenTime(this.#clock.now(), interval)) {
 			throw new Error("Requested a candle that is not closed yet");
 		}
-		const { candles } = this.#get(instrumentId);
-		return Array.from({ length: count }, (_, index) =>
-			candles.get(lastOpenTime - (count - 1 - index) * DAY_MS),
-		).flatMap((candle) => candle ?? []);
+		return [...this.#get(instrumentId).candles.values()]
+			.filter(({ openTime }) => openTime <= lastOpenTime)
+			.slice(-count);
 	}
 
 	async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
@@ -117,11 +118,48 @@ export class RecordedMarketData implements MarketData {
 		const isValuation = now >= day + VALUATION_OFFSET_MS;
 		const timestamp = day + (isValuation ? VALUATION_OFFSET_MS : FILL_OFFSET_MS);
 		return instrumentIds.flatMap((instrumentId) => {
-			const { candles, fillPrices } = this.#get(instrumentId);
+			const { candles } = this.#get(instrumentId);
 			const close = candles.get(day)?.close;
-			const price = isValuation ? close && new Decimal(close) : fillPrices.get(day);
+			const price = isValuation ? close && new Decimal(close) : this.#fillPrice(instrumentId, day);
 			return price ? [{ instrumentId, bid: price, ask: price, timestamp }] : [];
 		});
+	}
+
+	/** Whether an instrument that can still return has no fill price today. */
+	isHalted(instrumentId: string): boolean {
+		const today = Math.floor(this.#clock.now() / DAY_MS) * DAY_MS;
+		return (
+			this.#isListed(instrumentId) &&
+			!this.isDelisted(instrumentId) &&
+			this.#fillPrice(instrumentId, today) === undefined
+		);
+	}
+
+	/**
+	 * Whether more than `MAX_MISSING_CANDLES` of the newest closed daily candles of a listed
+	 * instrument are missing.
+	 */
+	isDelisted(instrumentId: string): boolean {
+		const { candles } = this.#get(instrumentId);
+		const newest = lastClosedOpenTime(this.#clock.now(), "1d");
+		return (
+			this.#isListed(instrumentId) &&
+			Array.from({ length: MAX_MISSING_CANDLES + 1 }, (_, age) => newest - age * DAY_MS).every(
+				(openTime) => !candles.has(openTime),
+			)
+		);
+	}
+
+	/** Whether the first daily candle has closed. */
+	#isListed(instrumentId: string): boolean {
+		const [firstOpenTime = Infinity] = this.#get(instrumentId).candles.keys();
+		return firstOpenTime <= lastClosedOpenTime(this.#clock.now(), "1d");
+	}
+
+	/** Undefined when `day` has no trades in the fill window, or the day before has no candle. */
+	#fillPrice(instrumentId: string, day: number): Decimal | undefined {
+		const { candles, fillPrices } = this.#get(instrumentId);
+		return candles.has(day - DAY_MS) ? fillPrices.get(day) : undefined;
 	}
 
 	#get(id: string): RecordedSeries {

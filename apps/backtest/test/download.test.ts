@@ -271,10 +271,10 @@ describe("candles of the fill window", () => {
 
 	it("never come from the next asset when the old one is selected after its last trade", async () => {
 		const server = archiveServer([
-			daily("LUNAUSDT", candleRows("2024-01-01", 386, LIQUID) + candleRows("2025-01-24", 9)),
-			fillsOf("LUNAUSDT", "2025-01-20", "2025-01-24", "2025-01-31"),
+			daily("LUNAUSDT", candleRows("2024-01-01", 391, LIQUID) + candleRows("2025-01-28", 5)),
+			fillsOf("LUNAUSDT", "2025-01-20", "2025-01-28", "2025-01-31"),
 		]);
-		const reused = new Map([["LUNAUSDT", "2025-01-24"]]);
+		const reused = new Map([["LUNAUSDT", "2025-01-28"]]);
 		const summary = await download(server, "2025-02-01", reused, "2025-01-20");
 		expect(readInstruments().map(({ fillVolumes: kept }) => kept)).toEqual([
 			fillVolumes("2025-01-20"),
