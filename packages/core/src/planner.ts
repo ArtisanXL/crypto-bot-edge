@@ -18,6 +18,11 @@ export interface TradePlan {
 	onTarget: ReadonlySet<string>;
 	/** Instruments with a zero target whose position is too small for a sell order. */
 	dust: ReadonlySet<string>;
+	/**
+	 * Instruments that get no trade because it would be below the exchange minimum. Buys that fall
+	 * below it only because cash is short are left out.
+	 */
+	belowMinimum: ReadonlySet<string>;
 }
 
 export interface PlanInput {
@@ -163,6 +168,7 @@ export function planTrades(input: PlanInput): TradePlan {
 	const opening: Array<PlannedTrade> = [];
 	const onTarget = new Set<string>();
 	const dust = new Set<string>();
+	const belowMinimum = new Set<string>();
 
 	const instrumentIds = [...new Set([...targets.keys(), ...snapshot.positions.keys()])]
 		.filter((id) => !frozen.has(id))
@@ -198,10 +204,11 @@ export function planTrades(input: PlanInput): TradePlan {
 		) => {
 			const rounded = roundDownToStep(delta.abs(), instrument.lotSize);
 			const side = delta.gt(0) ? "buy" : "sell";
-			const cannotTrade =
-				isBelowMinimum({ instrumentId, side, quantity: rounded }, input) ||
-				(!reduceOnly && !input.quotes.has(instrumentId));
-			if (cannotTrade) {
+			if (isBelowMinimum({ instrumentId, side, quantity: rounded }, input)) {
+				belowMinimum.add(instrumentId);
+				return;
+			}
+			if (!reduceOnly && !input.quotes.has(instrumentId)) {
 				return;
 			}
 			const leavesTooLittle = reduceOnly && isTooSmallToClose(position.abs().minus(rounded));
@@ -228,5 +235,10 @@ export function planTrades(input: PlanInput): TradePlan {
 			add(opening, target.minus(position), false, false);
 		}
 	}
-	return { trades: [...reducing, ...fitBuysToCash(reducing, opening, input)], onTarget, dust };
+	return {
+		trades: [...reducing, ...fitBuysToCash(reducing, opening, input)],
+		onTarget,
+		dust,
+		belowMinimum,
+	};
 }

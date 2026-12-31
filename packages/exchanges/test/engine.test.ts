@@ -1107,7 +1107,7 @@ describe("a change in the number of long models", () => {
 	});
 
 	it("stays pending while the change is below the exchange minimum", async () => {
-		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
+		const { setMinimum, decideNextDay, trades, executedCount, store } = setUpCounts();
 		setMinimum(150);
 		await decideNextDay(9);
 		await decideNextDay(10);
@@ -1116,6 +1116,11 @@ describe("a change in the number of long models", () => {
 		await decideNextDay(11);
 		expect(trades()).toEqual(["buy 9", "buy 2"]);
 		expect(executedCount()).toBe(11);
+		expect(
+			store.events
+				.filter(({ type }) => type === "cycle-planned")
+				.map(({ data }) => data["changesBelowMinimum"]),
+		).toEqual([[], [COIN], []]);
 	});
 
 	it("creates no order when the count returns to the executed count", async () => {
