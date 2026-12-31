@@ -1,5 +1,6 @@
 import type {
 	AccountSnapshot,
+	AccountStore,
 	Exchange,
 	Instrument,
 	MarketData,
@@ -7,7 +8,7 @@ import type {
 	OrderReport,
 	Quote,
 } from "@crypto-bot-edge/core";
-import { Decimal, midPrice, roundToWorseTick, ZERO } from "@crypto-bot-edge/core";
+import { Decimal, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
 
 /** Decimal values are stored as strings. */
 export interface PaperLedger {
@@ -56,6 +57,8 @@ export class MemoryPaperStore implements PaperStore {
 export interface PaperExchangeOptions {
 	marketData: MarketData;
 	store: PaperStore;
+	/** Values positions that have no quote. */
+	lastPrices: Pick<AccountStore, "getLastPrices">;
 	initialCash: Decimal;
 	/** Taker fee as a fraction of filled value. */
 	feeRate: Decimal;
@@ -87,17 +90,24 @@ export class PaperExchange implements Exchange {
 		this.#options = options;
 	}
 
+	/** Throws when a position has neither a quote nor a last price. */
 	async getSnapshot(): Promise<AccountSnapshot> {
-		const instrumentIds = Object.keys(this.#ledger().positions);
-		const quotes = await this.#options.marketData.getQuotes(instrumentIds);
+		const { marketData, lastPrices } = this.#options;
+		const quotes = await marketData.getQuotes(Object.keys(this.#ledger().positions));
+		const quotedPrices = new Map(quotes.map((quote) => [quote.instrumentId, midPrice(quote)]));
+		const storedPrices = lastPrices.getLastPrices();
 		const { cash, positions } = this.#ledger();
 		const quantities = new Map(
 			Object.entries(positions).map(([id, quantity]) => [id, new Decimal(quantity)]),
 		);
-		const equity = quotes.reduce(
-			(sum, quote) => sum.plus(midPrice(quote).times(quantities.get(quote.instrumentId) ?? ZERO)),
-			new Decimal(cash),
-		);
+		let equity = new Decimal(cash);
+		for (const [id, quantity] of quantities) {
+			const price = quotedPrices.get(id) ?? storedPrices[id]?.price;
+			if (price === undefined) {
+				throw new Error(`No price for ${id}`);
+			}
+			equity = equity.plus(quantity.times(price));
+		}
 		return { equity, cash: new Decimal(cash), positions: quantities };
 	}
 
@@ -107,12 +117,12 @@ export class PaperExchange implements Exchange {
 			marketData.getInstruments([order.instrumentId]),
 			marketData.getQuotes([order.instrumentId]),
 		]);
-		if (!instrument || !quote) {
-			throw new Error(`No market data for ${order.instrumentId}`);
-		}
 		const existing = store.getOrder(order.clientOrderId);
 		if (existing) {
 			return toReport(existing);
+		}
+		if (!instrument || !quote) {
+			return toReport(this.#refuse(order, "no-market-data"));
 		}
 		return toReport(this.#fill(order, instrument, quote));
 	}
@@ -131,6 +141,21 @@ export class PaperExchange implements Exchange {
 	#ledger(): PaperLedger {
 		const { store, initialCash } = this.#options;
 		return store.getLedger() ?? { cash: initialCash.toString(), positions: {} };
+	}
+
+	#refuse(order: MarketOrder, reason: string): PaperOrder {
+		const refused: PaperOrder = {
+			clientOrderId: order.clientOrderId,
+			instrumentId: order.instrumentId,
+			reduceOnly: order.reduceOnly,
+			status: "rejected",
+			filledQuantity: "0",
+			averagePrice: null,
+			fee: "0",
+			reason,
+		};
+		this.#options.store.commit(refused, this.#ledger());
+		return refused;
 	}
 
 	#fill(order: MarketOrder, instrument: Instrument, quote: Quote): PaperOrder {
@@ -152,34 +177,20 @@ export class PaperExchange implements Exchange {
 			: new Decimal(ledger.cash).plus(value).minus(fee);
 		const nextPosition = isBuy ? position.plus(order.quantity) : position.minus(order.quantity);
 
-		const refuse = (reason: string): PaperOrder => {
-			const refused: PaperOrder = {
-				clientOrderId: order.clientOrderId,
-				instrumentId: order.instrumentId,
-				reduceOnly: order.reduceOnly,
-				status: "rejected",
-				filledQuantity: "0",
-				averagePrice: null,
-				fee: "0",
-				reason,
-			};
-			store.commit(refused, ledger);
-			return refused;
-		};
 		if (instrument.marketType !== "spot") {
-			return refuse("perpetuals-not-supported");
+			return this.#refuse(order, "perpetuals-not-supported");
 		}
 		if (order.quantity.lte(0) || !order.quantity.mod(instrument.lotSize).isZero()) {
-			return refuse("invalid-lot-size");
+			return this.#refuse(order, "invalid-lot-size");
 		}
 		if (value.lt(instrument.minNotional)) {
-			return refuse("below-min-notional");
+			return this.#refuse(order, "below-min-notional");
 		}
 		if (nextPosition.lt(0)) {
-			return refuse("insufficient-position");
+			return this.#refuse(order, "insufficient-position");
 		}
 		if (cash.lt(0)) {
-			return refuse("insufficient-cash");
+			return this.#refuse(order, "insufficient-cash");
 		}
 
 		const { [order.instrumentId]: _replaced, ...otherPositions } = ledger.positions;

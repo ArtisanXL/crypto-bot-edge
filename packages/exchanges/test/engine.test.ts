@@ -1,4 +1,6 @@
 import type {
+	Candle,
+	CandleRequest,
 	MarketOrder,
 	OrderReport,
 	Quote,
@@ -27,9 +29,19 @@ const WEIGHTS = { "BTC-USDT": 0.15, "ETH-USDT": 0.15, "SOL-USDT": 0.15 };
 class TestMarketData extends SyntheticMarketData {
 	priceFactor = 1;
 	quoteDelayMs = 0;
+	/** Instruments whose newest candle has not arrived. */
+	withoutCandle: Array<string> = [];
+	withoutQuote: Array<string> = [];
+
+	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
+		const candles = await super.getCandles(request);
+		return this.withoutCandle.includes(request.instrumentId) ? candles.slice(0, -1) : candles;
+	}
 
 	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
-		const quotes = await super.getQuotes(instrumentIds);
+		const quotes = await super.getQuotes(
+			instrumentIds.filter((id) => !this.withoutQuote.includes(id)),
+		);
 		return quotes.map((quote) => ({
 			...quote,
 			bid: quote.bid.times(this.priceFactor),
@@ -88,6 +100,7 @@ function setUp(strategyOverrides: Partial<Strategy> = {}) {
 	const exchange = new TestExchange({
 		marketData,
 		store: new MemoryPaperStore(),
+		lastPrices: store,
 		...config.paper,
 	});
 	const strategy = { ...createStrategy(config.strategy), ...strategyOverrides };
@@ -294,5 +307,156 @@ describe("kill switch", () => {
 		clock.time += DAY_MS;
 		await engine.tick();
 		expect((await exchange.getSnapshot()).positions.size).toBe(3);
+	});
+});
+
+describe("a missing newest candle", () => {
+	const NEXT_DECISION = START + DAY_MS;
+	const NEXT_DEADLINE = NEXT_DECISION + 30 * 60_000;
+
+	it("freezes only that instrument, while an instrument without a target is closed", async () => {
+		let targets = new Map(Object.entries(WEIGHTS));
+		const inputs: Array<StrategyInput> = [];
+		const { engine, marketData, exchange, store, clock } = setUp({
+			decide: (input) => {
+				inputs.push(input);
+				return { targets, state: inputs.length };
+			},
+		});
+		await engine.tick();
+		const before = (await exchange.getSnapshot()).positions;
+
+		targets = new Map([["SOL-USDT", 0.05]]);
+		marketData.withoutCandle = ["BTC-USDT"];
+		clock.time = NEXT_DEADLINE;
+		await engine.tick();
+		clock.time += 300_000;
+		await engine.tick();
+
+		const { positions } = await exchange.getSnapshot();
+		expect([...positions.keys()]).toEqual(["BTC-USDT", "SOL-USDT"]);
+		expect(positions.get("BTC-USDT")).toEqual(before.get("BTC-USDT"));
+		expect(
+			exchange.submitted.slice(3).map(({ side, instrumentId }) => `${side} ${instrumentId}`),
+		).toEqual(["sell ETH-USDT", "sell SOL-USDT"]);
+		expect(store.events.filter(({ type }) => type === "instrument-frozen")).toEqual([
+			{
+				time: NEXT_DEADLINE,
+				type: "instrument-frozen",
+				data: { cycleId: store.getLatestCycle()?.id, instrumentId: "BTC-USDT" },
+			},
+		]);
+		expect(inputs).toHaveLength(2);
+		expect(inputs[1]).toMatchObject({ universe: Object.keys(WEIGHTS), state: 1 });
+		expect([...(inputs[1]?.candles.keys() ?? [])]).toEqual(["ETH-USDT", "SOL-USDT"]);
+	});
+
+	it("ignores the target of a frozen instrument", async () => {
+		const { engine, marketData, exchange, store, clock } = setUp();
+		marketData.withoutCandle = ["BTC-USDT"];
+		clock.time = Date.UTC(2026, 0, 2, 0, 35);
+		await engine.tick();
+		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["ETH-USDT", "SOL-USDT"]);
+		expect(store.getLatestCycle()?.targets).toEqual({ "ETH-USDT": 0.15, "SOL-USDT": 0.15 });
+	});
+
+	it("waits until 00:35 UTC and decides all instruments when the candle arrives by then", async () => {
+		const { engine, marketData, store, clock, statuses } = setUp();
+		marketData.withoutCandle = ["BTC-USDT"];
+		await engine.tick();
+		clock.time = Date.UTC(2026, 0, 2, 0, 35) - 1;
+		await engine.tick();
+		expect(store.cycles.size).toBe(0);
+
+		marketData.withoutCandle = [];
+		await engine.tick();
+		expect(store.cycles.size).toBe(1);
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		expect(store.events.some(({ type }) => type === "instrument-frozen")).toBe(false);
+	});
+
+	it("decides nothing while more than half of the universe is missing", async () => {
+		const { engine, marketData, store, clock, statuses } = setUp();
+		marketData.withoutCandle = ["BTC-USDT", "ETH-USDT"];
+		clock.time = START + 6 * 3_600_000;
+		await engine.tick();
+		expect(store.cycles.size).toBe(0);
+		expect(store.events.map(({ type, data }) => ({ type, data }))).toEqual([
+			{
+				type: "decision-postponed",
+				data: { candleOpenTime: Date.UTC(2026, 0, 1), missing: ["BTC-USDT", "ETH-USDT"] },
+			},
+		]);
+
+		marketData.withoutCandle = [];
+		clock.time += 300_000;
+		await engine.tick();
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+	});
+
+	it("still decides when exactly half of the universe is missing", async () => {
+		const { engine, marketData, store, clock } = setUp({
+			universe: ["BTC-USDT", "ETH-USDT"],
+			decide: () => ({ targets: new Map([["ETH-USDT", 0.1]]), state: null }),
+		});
+		marketData.withoutCandle = ["BTC-USDT"];
+		clock.time = Date.UTC(2026, 0, 2, 0, 35);
+		await engine.tick();
+		expect(store.cycles.size).toBe(1);
+	});
+});
+
+describe("a missing quote", () => {
+	it("values a held instrument at its last price and lets another instrument exit", async () => {
+		let targets = new Map(Object.entries(WEIGHTS));
+		const { engine, createEngine, marketData, exchange, store, clock } = setUp({
+			decide: () => ({ targets, state: null }),
+		});
+		await engine.tick();
+		const lastPrice = store.getLastPrices()["BTC-USDT"];
+		expect(lastPrice?.timestamp).toBe(START);
+
+		marketData.withoutQuote = ["BTC-USDT"];
+		targets = new Map([["BTC-USDT", 0.15]]);
+		clock.time += DAY_MS;
+		await createEngine().tick();
+		const { equity, positions } = await exchange.getSnapshot();
+		expect([...positions.keys()]).toEqual(["BTC-USDT"]);
+		expect(equity.gt(9500)).toBe(true);
+		expect(store.getRiskDay()?.lossLimitHit).toBe(false);
+		expect(store.getLastPrices()["BTC-USDT"]).toEqual(lastPrice);
+	});
+
+	it("does not stop a flatten from closing the other instruments", async () => {
+		const { engine, marketData, exchange, statuses } = setUp();
+		await engine.tick();
+		marketData.withoutQuote = ["BTC-USDT"];
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT"]);
+		expect(statuses().slice(3)).toEqual(["rejected", "filled", "filled"]);
+	});
+
+	it("forgets the price of an instrument that is neither held nor in the universe", async () => {
+		const { engine, store } = setUp();
+		store.setLastPrices({ "OLD-USDT": { price: "1", timestamp: 0 } });
+		await engine.tick();
+		expect(Object.keys(store.getLastPrices())).toEqual(Object.keys(WEIGHTS));
+	});
+});
+
+describe("an opening order without a quote", () => {
+	it("is left out of the plan instead of being sized at an old price", async () => {
+		const { engine, marketData, exchange, store, clock } = setUp();
+		store.setLastPrices({ "BTC-USDT": { price: "100000", timestamp: 0 } });
+		marketData.withoutQuote = ["BTC-USDT"];
+		await engine.tick();
+		marketData.withoutQuote = [];
+		clock.time += 300_000;
+		await engine.tick();
+		expect(exchange.submitted.map(({ instrumentId }) => instrumentId)).toEqual([
+			"ETH-USDT",
+			"SOL-USDT",
+		]);
 	});
 });

@@ -116,6 +116,26 @@ describe("a backtest on recorded candles", () => {
 		expect(await upToDay(withOtherFuture(fixture, day))).toEqual(orders);
 	});
 
+	it("keeps an instrument at its last price on days without a candle", async () => {
+		const lost = new Set([Date.UTC(2025, 0, 10), Date.UTC(2025, 0, 11)]);
+		const gapped = {
+			...fixture,
+			instruments: fixture.instruments.map((item) =>
+				item.id === "BTC-USDT"
+					? { ...item, candles: item.candles.filter(([time]) => !lost.has(time)) }
+					: item,
+			),
+		};
+		const { cycles, result } = await simulate(options("0.001", gapped));
+		expect(cycles).toHaveLength(39);
+		expect(cycles.filter(({ targets }) => !("BTC-USDT" in targets))).toHaveLength(2);
+		const complete = await runBacktest(options());
+		expect(result.maxDrawdown).toBeCloseTo(complete.maxDrawdown, 2);
+
+		const benchmark = await runBuyAndHold(options("0.001", gapped));
+		expect(benchmark.tradeCount).toBe(2);
+	});
+
 	it("refuses data that is not a fixture", async () => {
 		const real: Dataset = { ...fixture, kind: "archive" };
 		await expect(runBacktest(options("0.001", real))).rejects.toThrow("Only fixture datasets");

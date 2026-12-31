@@ -1,9 +1,11 @@
-import type { Instrument, MarketData, OrderSide } from "@crypto-bot-edge/core";
+import type { Instrument, LastPrices, MarketData, OrderSide } from "@crypto-bot-edge/core";
 import { Decimal } from "@crypto-bot-edge/core";
 import { describe, expect, it } from "vite-plus/test";
 import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
 
 function createExchange(marketType: Instrument["marketType"] = "spot") {
+	const market = { hasQuotes: true };
+	const lastPrices: LastPrices = {};
 	const marketData: MarketData = {
 		getInstruments: async (ids) =>
 			ids.map((id) => ({
@@ -15,7 +17,7 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 			})),
 		getCandles: async () => [],
 		getQuotes: async (ids) =>
-			ids.map((instrumentId) => ({
+			(market.hasQuotes ? ids : []).map((instrumentId) => ({
 				instrumentId,
 				bid: new Decimal(99),
 				ask: new Decimal(101),
@@ -25,6 +27,7 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 	const exchange = new PaperExchange({
 		marketData,
 		store: new MemoryPaperStore(),
+		lastPrices: { getLastPrices: () => lastPrices },
 		initialCash: new Decimal(1000),
 		feeRate: new Decimal("0.001"),
 		slippageRate: new Decimal("0.001"),
@@ -40,7 +43,7 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 			reduceOnly: false,
 		});
 	};
-	return { exchange, submit };
+	return { exchange, submit, market, lastPrices };
 }
 
 describe("PaperExchange", () => {
@@ -76,6 +79,25 @@ describe("PaperExchange", () => {
 		const { exchange, submit } = createExchange();
 		expect(await submit(side, quantity)).toMatchObject({ status: "rejected", reason });
 		expect((await exchange.getSnapshot()).cash.toString()).toBe("1000");
+	});
+
+	it("values a position without a quote at its last price, never at zero", async () => {
+		const { exchange, submit, market, lastPrices } = createExchange();
+		await submit("buy", "2");
+		market.hasQuotes = false;
+		await expect(exchange.getSnapshot()).rejects.toThrow("No price for X");
+		lastPrices["X"] = { price: "90", timestamp: 0 };
+		expect((await exchange.getSnapshot()).equity.toString()).toBe("976.797");
+	});
+
+	it("rejects an order without a quote, and still reports an earlier one", async () => {
+		const { exchange, submit, market } = createExchange();
+		const filled = await submit("buy", "2", "earlier");
+		market.hasQuotes = false;
+		expect(await submit("buy", "2", "earlier")).toEqual(filled);
+		const refused = await submit("sell", "2", "refused");
+		expect(refused).toMatchObject({ status: "rejected", reason: "no-market-data" });
+		expect(await exchange.getOrder("X", "refused")).toEqual(refused);
 	});
 
 	it("rejects perpetuals", async () => {

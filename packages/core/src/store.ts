@@ -59,6 +59,16 @@ export interface AccountEvent {
 	data: Record<string, JsonValue>;
 }
 
+/** The newest known mid price of an instrument, kept for when it has no quote. */
+export interface LastPrice {
+	price: string;
+	/** Exchange time of the quote that the price comes from, UTC epoch ms. */
+	timestamp: number;
+}
+
+/** Last prices by instrument id. */
+export type LastPrices = Record<string, LastPrice>;
+
 /** Everything that one cycle changes, saved as a unit. */
 export interface CycleSave {
 	cycle: CycleRecord;
@@ -77,6 +87,9 @@ export interface AccountStore {
 	setKillSwitch(state: KillSwitchState): void;
 	getRiskDay(): RiskDay | null;
 	setRiskDay(day: RiskDay): void;
+	getLastPrices(): LastPrices;
+	/** Replaces all last prices. */
+	setLastPrices(prices: LastPrices): void;
 	getStrategyState(): JsonValue;
 	hasCycle(id: string): boolean;
 	getLatestCycle(): CycleRecord | null;
@@ -99,6 +112,7 @@ export class MemoryAccountStore implements AccountStore {
 	readonly orders = new Map<string, OrderRecord>();
 	#killSwitch = NO_KILL_SWITCH;
 	#riskDay: RiskDay | null = null;
+	#lastPrices: LastPrices = {};
 	#strategyState: JsonValue = null;
 
 	getKillSwitch(): KillSwitchState {
@@ -115,6 +129,14 @@ export class MemoryAccountStore implements AccountStore {
 
 	setRiskDay(day: RiskDay): void {
 		this.#riskDay = structuredClone(day);
+	}
+
+	getLastPrices(): LastPrices {
+		return structuredClone(this.#lastPrices);
+	}
+
+	setLastPrices(prices: LastPrices): void {
+		this.#lastPrices = structuredClone(prices);
 	}
 
 	getStrategyState(): JsonValue {

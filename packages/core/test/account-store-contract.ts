@@ -53,6 +53,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			await access((store) => {
 				expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
 				expect(store.getRiskDay()).toBeNull();
+				expect(store.getLastPrices()).toEqual({});
 				expect(store.getStrategyState()).toBeNull();
 				expect(store.hasCycle("first")).toBe(false);
 				expect(store.getLatestCycle()).toBeNull();
@@ -87,6 +88,27 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getRiskDay()).toEqual(riskDay);
 			});
 			expect(await readEvents()).toEqual(events);
+		});
+
+		it("replaces last prices as a whole and keeps them when the risk day changes", async () => {
+			const { access } = await open();
+			const bitcoin = { price: "50000.5", timestamp: CREATED_AT };
+			const ether = { price: "2500", timestamp: CREATED_AT + 1 };
+			await access((store) => {
+				store.setLastPrices({ "BTC-USDT": bitcoin, "SOL-USDT": bitcoin });
+				store.setLastPrices({ "BTC-USDT": bitcoin, "ETH-USDT": ether });
+			});
+			await access((store) => {
+				store.setRiskDay({
+					day: "2026-01-02",
+					startEquity: "10000",
+					lastEquity: "10000",
+					lossLimitHit: false,
+				});
+			});
+			await access((store) => {
+				expect(store.getLastPrices()).toEqual({ "BTC-USDT": bitcoin, "ETH-USDT": ether });
+			});
 		});
 
 		it("saves a cycle with its orders and strategy state", async () => {

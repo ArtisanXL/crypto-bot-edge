@@ -3,10 +3,11 @@ import { Decimal } from "./decimal.ts";
 import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
 import { midPrice } from "./market.ts";
+import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
 import { evaluateOrder, markRiskDay } from "./risk.ts";
-import type { AccountStore, CycleRecord, OrderRecord } from "./store.ts";
+import type { AccountStore, CycleRecord, LastPrices, OrderRecord } from "./store.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
 import { assertValidTargets } from "./strategy.ts";
@@ -26,6 +27,8 @@ interface AccountView {
 	snapshot: AccountSnapshot;
 	instruments: ReadonlyMap<string, Instrument>;
 	quotes: ReadonlyMap<string, Quote>;
+	/** Covers the universe and every position, except instruments that never had a quote. */
+	lastPrices: LastPrices;
 	riskDay: RiskDay;
 }
 
@@ -114,14 +117,14 @@ export class AccountEngine {
 		const createdAt = clock.now();
 		await this.#planCycle(
 			{ id: `flatten:${createdAt}`, kind: "flatten", candleOpenTime: null, targets: {}, createdAt },
-			new Decimal(0),
+			{ minTradeWeight: new Decimal(0), frozen: new Set() },
 			undefined,
 		);
 		await this.#executePlannedOrders();
 	}
 
 	async #decide(): Promise<void> {
-		const { strategy, marketData, store, clock } = this.#deps;
+		const { config, strategy, marketData, store, clock } = this.#deps;
 		const createdAt = clock.now();
 		const candleOpenTime = lastClosedOpenTime(createdAt, strategy.interval);
 		const id = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
@@ -129,42 +132,50 @@ export class AccountEngine {
 			return;
 		}
 		const { universe } = strategy;
-		const candles = new Map(
-			await Promise.all(
-				universe.map(async (instrumentId) => {
-					const series = await marketData.getCandles({
-						instrumentId,
-						interval: strategy.interval,
-						lastOpenTime: candleOpenTime,
-						count: strategy.lookback,
-					});
-					assertCompleteCandles(
-						instrumentId,
-						series,
-						strategy.lookback,
-						candleOpenTime,
-						intervalMs(strategy.interval),
-					);
-					return [instrumentId, series] as const;
-				}),
-			),
+		const lengthMs = intervalMs(strategy.interval);
+		const allCandles = await Promise.all(
+			universe.map(async (instrumentId) => {
+				const series = await marketData.getCandles({
+					instrumentId,
+					interval: strategy.interval,
+					lastOpenTime: candleOpenTime,
+					count: strategy.lookback,
+				});
+				return [instrumentId, series] as const;
+			}),
 		);
+		const candles = new Map(
+			allCandles.filter(([, series]) => series.at(-1)?.openTime === candleOpenTime),
+		);
+		const frozen = new Set(universe.filter((id) => !candles.has(id)));
+		const graceEnd = candleOpenTime + lengthMs + config.execution.missingCandleGraceMs;
+		if (frozen.size > 0 && createdAt < graceEnd) {
+			return;
+		}
+		if (frozen.size > universe.length / 2) {
+			this.#record("decision-postponed", { candleOpenTime, missing: [...frozen] });
+			return;
+		}
+		for (const [instrumentId, series] of candles) {
+			assertCompleteCandles(instrumentId, series, strategy.lookback, candleOpenTime, lengthMs);
+		}
 		const decision = strategy.decide({
 			candleOpenTime,
 			universe,
 			candles,
 			state: store.getStrategyState(),
 		});
-		assertValidTargets(strategy, decision.targets);
+		const targets = new Map([...decision.targets].filter(([id]) => !frozen.has(id)));
+		assertValidTargets(strategy, targets);
 		await this.#planCycle(
 			{
 				id,
 				kind: "rebalance",
 				candleOpenTime,
-				targets: Object.fromEntries(decision.targets),
+				targets: Object.fromEntries(targets),
 				createdAt,
 			},
-			this.#deps.config.execution.minTradeWeight,
+			{ minTradeWeight: config.execution.minTradeWeight, frozen },
 			decision.state,
 		);
 		await this.#executePlannedOrders();
@@ -172,7 +183,7 @@ export class AccountEngine {
 
 	async #planCycle(
 		cycle: CycleRecord,
-		minTradeWeight: Decimal,
+		planning: Pick<PlanInput, "minTradeWeight" | "frozen">,
 		strategyState: JsonValue | undefined,
 	): Promise<void> {
 		const { config, store } = this.#deps;
@@ -181,10 +192,12 @@ export class AccountEngine {
 			targets: new Map(Object.entries(cycle.targets)),
 			snapshot: view.snapshot,
 			instruments: view.instruments,
-			prices: new Map([...view.quotes].map(([id, quote]) => [id, midPrice(quote)])),
+			prices: new Map(
+				Object.entries(view.lastPrices).map(([id, { price }]) => [id, new Decimal(price)]),
+			),
 			cashBuffer: config.execution.cashBuffer,
-			minTradeWeight,
-		});
+			...planning,
+		}).filter((trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId));
 		const orders = await Promise.all(
 			trades.map(async (trade): Promise<OrderRecord> => ({
 				clientOrderId: await createClientOrderId([
@@ -219,6 +232,9 @@ export class AccountEngine {
 			targets: cycle.targets,
 			orderCount: orders.length,
 		});
+		for (const instrumentId of planning.frozen) {
+			this.#record("instrument-frozen", { cycleId: cycle.id, instrumentId });
+		}
 	}
 
 	async #executePlannedOrders(): Promise<void> {
@@ -284,7 +300,7 @@ export class AccountEngine {
 		}
 	}
 
-	/** Reads the account from the exchange and records its equity for the daily loss limit. */
+	/** Reads the account from the exchange, and records its equity and the newest prices. */
 	async #loadView(): Promise<AccountView> {
 		const { config, strategy, marketData, exchange, store, clock } = this.#deps;
 		const snapshot = await exchange.getSnapshot();
@@ -293,6 +309,19 @@ export class AccountEngine {
 			marketData.getInstruments(instrumentIds),
 			marketData.getQuotes(instrumentIds),
 		]);
+		const storedPrices = store.getLastPrices();
+		const lastPrices: LastPrices = {
+			...Object.fromEntries(
+				Object.entries(storedPrices).filter(([id]) => instrumentIds.includes(id)),
+			),
+			...Object.fromEntries(
+				quotes.map((quote) => [
+					quote.instrumentId,
+					{ price: midPrice(quote).toString(), timestamp: quote.timestamp },
+				]),
+			),
+		};
+		store.setLastPrices(lastPrices);
 		const previous = store.getRiskDay();
 		const riskDay = markRiskDay(
 			previous,
@@ -309,6 +338,7 @@ export class AccountEngine {
 			snapshot,
 			instruments: new Map(instruments.map((instrument) => [instrument.id, instrument])),
 			quotes: new Map(quotes.map((quote) => [quote.instrumentId, quote])),
+			lastPrices,
 			riskDay,
 		};
 	}

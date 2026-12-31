@@ -12,9 +12,12 @@ export type JsonValue =
 export interface StrategyInput {
 	/** Open time (UTC epoch ms) of the newest closed candle, the one being decided on. */
 	candleOpenTime: number;
-	/** Ids of the instruments that may be targeted in this decision. */
+	/** Ids of all instruments that the strategy may hold, frozen ones included. */
 	universe: ReadonlyArray<string>;
-	/** Closed candles by instrument id, oldest first, exactly `lookback` per instrument. */
+	/**
+	 * Closed candles by instrument id, oldest first, exactly `lookback` per instrument.
+	 * A frozen instrument has no entry. Its target is ignored, and its state must be kept.
+	 */
 	candles: ReadonlyMap<string, ReadonlyArray<Candle>>;
 	/** Value returned by the previous decision, or null on the first one. */
 	state: JsonValue;
