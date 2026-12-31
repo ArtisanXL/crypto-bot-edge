@@ -70,6 +70,13 @@ describe("archive files", () => {
 		expect(usual).not.toHaveProperty("publishedBaseVolume");
 	});
 
+	it("reads an exact repetition of a row once and refuses two different rows for one time", () => {
+		const first = row("1735689600000");
+		const other = first.replace(",7,", ",8,");
+		expect(parseCandles(first + row("1735776000000") + first, "1d")).toHaveLength(2);
+		expect(() => parseCandles(first + other, "1d")).toThrow(/Unexpected 1d candle: .*,8,/u);
+	});
+
 	it("refuses negative volumes that no single overflow explains, and names every bad row", () => {
 		const bad = [
 			"1548892800000,1,1,1,1,-5,0,1,7,1,1,0",

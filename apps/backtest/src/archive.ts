@@ -128,21 +128,23 @@ function parseCandle(line: string, interval: ArchiveInterval): ArchiveCandle | n
 }
 
 /**
- * Reads a candle file of the archive. Throws when a candle does not open on its interval, or when a
- * value is not a number or stays negative. Other volumes that do not fit the prices are kept.
+ * Reads a candle file of the archive. Throws when a candle does not open on its interval, when a
+ * value is not a number or stays negative, or when two different rows open at the same time. Exact
+ * repetitions of a row are read once. Other volumes that do not fit the prices are kept.
  */
 export function parseCandles(csv: string, interval: ArchiveInterval): Array<ArchiveCandle> {
 	const unexpected: Array<string> = [];
-	const candles = csv
-		.split("\n")
-		.filter((line) => /^\d/u.test(line))
-		.flatMap((line) => {
-			const candle = parseCandle(line, interval);
-			if (!candle) {
-				unexpected.push(`Unexpected ${interval} candle: ${line}`);
-			}
-			return candle ?? [];
-		});
+	const openTimes = new Set<number>();
+	const lines = new Set(csv.split("\n").filter((line) => /^\d/u.test(line)));
+	const candles = [...lines].flatMap((line) => {
+		const candle = parseCandle(line, interval);
+		if (!candle || openTimes.has(candle.openTime)) {
+			unexpected.push(`Unexpected ${interval} candle: ${line}`);
+			return [];
+		}
+		openTimes.add(candle.openTime);
+		return [candle];
+	});
 	if (unexpected.length > 0) {
 		throw new UnexpectedCandleError(unexpected.join("\n"));
 	}
