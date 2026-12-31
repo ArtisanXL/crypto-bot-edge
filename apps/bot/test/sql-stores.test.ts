@@ -1,0 +1,79 @@
+import { describeAccountStore } from "@crypto-bot-edge/core/testing";
+import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { exports } from "cloudflare:workers";
+import { expect, it } from "vite-plus/test";
+import { SqlAccountStore } from "../src/sql-stores.ts";
+
+const ACCOUNT = exports.TradingAccount.getByName("paper-demo");
+
+async function accessStorage<T>(task: (storage: DurableObjectStorage) => T): Promise<T> {
+	await evictDurableObject(ACCOUNT);
+	return runInDurableObject(ACCOUNT, (_instance, state) => task(state.storage));
+}
+
+async function accessStore<T>(task: (store: SqlAccountStore) => T): Promise<T> {
+	return accessStorage((storage) => task(new SqlAccountStore(storage, () => {})));
+}
+
+async function clearStorage(): Promise<void> {
+	await runInDurableObject(ACCOUNT, async (_instance, state) => state.storage.deleteAll());
+}
+
+describeAccountStore("Durable Object", async () => {
+	await clearStorage();
+	return {
+		access: accessStore,
+		readEvents: async () =>
+			accessStorage((storage) =>
+				storage.sql
+					.exec<{ time: number; type: string; data: string }>(
+						"SELECT time, type, data FROM events ORDER BY seq",
+					)
+					.toArray()
+					.map(({ time, type, data }) => ({ time, type, data: JSON.parse(data) })),
+			),
+	};
+});
+
+it("loads data written by the first release and reads what it lacks as empty", async () => {
+	await clearStorage();
+	const riskDay = {
+		day: "2026-01-02",
+		startEquity: "10000",
+		lastEquity: "9990",
+		lossLimitHit: false,
+	};
+	const cycle =
+		'{"id":"fixed-weight@1:1767225600000","kind":"rebalance","candleOpenTime":1767225600000,"targets":{"BTC-USDT":0.15},"createdAt":1767312300000}';
+	const order =
+		'{"clientOrderId":"a","cycleId":"fixed-weight@1:1767225600000","instrumentId":"BTC-USDT","side":"buy","quantity":"0.015","reduceOnly":false,"status":"planned","reason":null,"filledQuantity":"0","averagePrice":null,"fee":"0","createdAt":1767312300000,"updatedAt":1767312300000}';
+	await runInDurableObject(ACCOUNT, (_instance, { storage }) => {
+		storage.sql.exec(
+			`CREATE TABLE cycles (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+			CREATE TABLE orders (seq INTEGER PRIMARY KEY, client_order_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, body TEXT NOT NULL);
+			CREATE INDEX orders_by_status ON orders (status);
+			CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
+			CREATE TABLE paper_orders (client_order_id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
+		);
+		storage.kv.put("schema-version", 1);
+		storage.sql.exec(
+			"INSERT INTO cycles (id, body) VALUES (?, ?)",
+			"fixed-weight@1:1767225600000",
+			cycle,
+		);
+		storage.sql.exec(
+			"INSERT INTO orders (client_order_id, status, body) VALUES ('a', 'planned', ?)",
+			order,
+		);
+		storage.kv.put("risk-day", riskDay);
+		storage.kv.put("strategy-state", { closes: [1, 2] });
+	});
+	await accessStore((store) => {
+		expect(store.hasCycle("fixed-weight@1:1767225600000")).toBe(true);
+		expect(store.getLatestCycle()).toEqual(JSON.parse(cycle));
+		expect(store.getOrdersByStatus(["planned"])).toEqual([JSON.parse(order)]);
+		expect(store.getRiskDay()).toEqual(riskDay);
+		expect(store.getStrategyState()).toEqual({ closes: [1, 2] });
+		expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
+	});
+});

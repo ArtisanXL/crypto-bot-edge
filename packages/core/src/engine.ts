@@ -123,9 +123,10 @@ export class AccountEngine {
 		if (store.hasCycle(id)) {
 			return;
 		}
+		const { universe } = strategy;
 		const candles = new Map(
 			await Promise.all(
-				strategy.universe.map(async (instrumentId) => {
+				universe.map(async (instrumentId) => {
 					const series = await marketData.getCandles({
 						instrumentId,
 						interval: strategy.interval,
@@ -143,7 +144,12 @@ export class AccountEngine {
 				}),
 			),
 		);
-		const decision = strategy.decide({ candles, state: store.getStrategyState() });
+		const decision = strategy.decide({
+			candleOpenTime,
+			universe,
+			candles,
+			state: store.getStrategyState(),
+		});
 		assertValidTargets(strategy, decision.targets);
 		await this.#planCycle(
 			{
@@ -196,10 +202,13 @@ export class AccountEngine {
 				updatedAt: cycle.createdAt,
 			})),
 		);
-		for (const outdated of store.getOrdersByStatus(["planned"])) {
-			this.#updateOrder(outdated, { status: "expired", reason: "superseded" });
+		const superseded = store
+			.getOrdersByStatus(["planned"])
+			.map((order) => this.#withChanges(order, { status: "expired", reason: "superseded" }));
+		store.saveCycle({ cycle, orders: [...superseded, ...orders], strategyState });
+		for (const order of superseded) {
+			this.#recordOrderUpdate(order);
 		}
-		store.insertCycle(cycle, orders, strategyState);
 		this.#record("cycle-planned", {
 			cycleId: cycle.id,
 			targets: cycle.targets,
@@ -314,21 +323,29 @@ export class AccountEngine {
 	}
 
 	#updateOrder(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {
-		const updated = { ...order, ...changes, updatedAt: this.#deps.clock.now() };
+		const updated = this.#withChanges(order, changes);
 		this.#deps.store.saveOrder(updated);
-		this.#record("order-updated", {
-			clientOrderId: updated.clientOrderId,
-			cycleId: updated.cycleId,
-			instrumentId: updated.instrumentId,
-			side: updated.side,
-			quantity: updated.quantity,
-			status: updated.status,
-			reason: updated.reason,
-			filledQuantity: updated.filledQuantity,
-			averagePrice: updated.averagePrice,
-			fee: updated.fee,
-		});
+		this.#recordOrderUpdate(updated);
 		return updated;
+	}
+
+	#withChanges(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {
+		return { ...order, ...changes, updatedAt: this.#deps.clock.now() };
+	}
+
+	#recordOrderUpdate(order: OrderRecord): void {
+		this.#record("order-updated", {
+			clientOrderId: order.clientOrderId,
+			cycleId: order.cycleId,
+			instrumentId: order.instrumentId,
+			side: order.side,
+			quantity: order.quantity,
+			status: order.status,
+			reason: order.reason,
+			filledQuantity: order.filledQuantity,
+			averagePrice: order.averagePrice,
+			fee: order.fee,
+		});
 	}
 
 	#record(type: string, data: Record<string, JsonValue>): void {

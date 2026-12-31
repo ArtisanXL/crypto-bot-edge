@@ -1,4 +1,10 @@
-import type { MarketOrder, OrderReport, Quote, Strategy } from "@crypto-bot-edge/core";
+import type {
+	MarketOrder,
+	OrderReport,
+	Quote,
+	Strategy,
+	StrategyInput,
+} from "@crypto-bot-edge/core";
 import {
 	AccountEngine,
 	createStrategy,
@@ -7,7 +13,7 @@ import {
 	MemoryAccountStore,
 	parseTradingAccountConfig,
 } from "@crypto-bot-edge/core";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
 	MemoryPaperStore,
 	PaperExchange,
@@ -112,6 +118,40 @@ describe("rebalancing", () => {
 		clock.time += DAY_MS;
 		await engine.tick();
 		expect(store.cycles.size).toBe(2);
+	});
+
+	it("tells the strategy which candle and universe it decides on", async () => {
+		const inputs: Array<Pick<StrategyInput, "candleOpenTime" | "universe">> = [];
+		const { engine } = setUp({
+			decide: ({ candleOpenTime, universe }) => {
+				inputs.push({ candleOpenTime, universe });
+				return { targets: new Map(), state: null };
+			},
+		});
+		await engine.tick();
+		expect(inputs).toEqual([
+			{ candleOpenTime: Date.UTC(2026, 0, 1), universe: ["BTC-USDT", "ETH-USDT", "SOL-USDT"] },
+		]);
+	});
+
+	it("keeps the previous plan when the next cycle cannot be saved", async () => {
+		const { engine, marketData, store, clock, statuses } = setUp();
+		marketData.quoteDelayMs = 60_000;
+		clock.time = Date.UTC(2026, 0, 2, 23, 55);
+		await engine.tick();
+		const previousOrders = [...store.orders.values()];
+
+		clock.time = Date.UTC(2026, 0, 3, 0, 5);
+		vi.spyOn(store, "saveCycle").mockImplementationOnce(() => {
+			throw new Error("storage failed");
+		});
+		await expect(engine.tick()).rejects.toThrow("storage failed");
+		expect([...store.orders.values()]).toEqual(previousOrders);
+		expect(store.cycles.size).toBe(1);
+
+		await engine.tick();
+		expect(statuses()).toEqual(["expired", "expired", "expired", "planned", "planned", "planned"]);
+		expect(store.events.filter(({ data }) => data["reason"] === "superseded")).toHaveLength(3);
 	});
 
 	it("does not trade when the strategy targets an unknown instrument", async () => {
