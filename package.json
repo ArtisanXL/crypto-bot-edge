@@ -6,6 +6,8 @@
 	"scripts": {
 		"dev": "pnpm --filter @crypto-bot-edge/bot dev",
 		"backtest": "pnpm --silent --filter @crypto-bot-edge/backtest start",
+		"backtest:trend-basket": "pnpm --silent --filter @crypto-bot-edge/backtest trend-basket",
+		"fetch-history": "pnpm --filter @crypto-bot-edge/backtest fetch-history",
 		"types": "pnpm --filter @crypto-bot-edge/bot types",
 		"check": "pnpm types && vp check",
 		"format": "vp fmt",

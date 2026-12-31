@@ -1,5 +1,6 @@
+import type { Clock } from "@crypto-bot-edge/core";
 import { DAY_MS, parseTradingAccountConfig } from "@crypto-bot-edge/core";
-import { SYNTHETIC_INSTRUMENTS } from "@crypto-bot-edge/exchanges";
+import { SYNTHETIC_INSTRUMENTS, SyntheticMarketData } from "@crypto-bot-edge/exchanges";
 import { expect, it } from "vite-plus/test";
 import { runBacktest, runBuyAndHold } from "../src/backtest.ts";
 
@@ -19,9 +20,13 @@ function options(feeRate: string) {
 			execution: {},
 			paper: { initialCash: "10000", feeRate, slippageRate: "0.0005" },
 		}),
-		instruments: SYNTHETIC_INSTRUMENTS,
-		seed: 7,
-		spreadRate: 0.0002,
+		createMarketData: (clock: Clock) =>
+			new SyntheticMarketData({
+				instruments: SYNTHETIC_INSTRUMENTS,
+				seed: 7,
+				spreadRate: 0.0002,
+				clock,
+			}),
 		from,
 		to: from + 30 * DAY_MS,
 	};

@@ -160,3 +160,6 @@ vite.config.ts.timestamp-*
 .cloudflare/
 .dev.vars*
 !.dev.vars.example
+
+# Downloaded market data
+data/

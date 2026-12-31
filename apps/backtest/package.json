@@ -4,10 +4,13 @@
 	"type": "module",
 	"scripts": {
 		"start": "node src/main.ts",
+		"fetch-history": "node src/fetch-history.ts",
+		"trend-basket": "node src/trend-basket.ts",
 		"test": "vp test run"
 	},
 	"dependencies": {
 		"@crypto-bot-edge/core": "workspace:*",
-		"@crypto-bot-edge/exchanges": "workspace:*"
+		"@crypto-bot-edge/exchanges": "workspace:*",
+		"zod": "^4.6.7"
 	}
 }

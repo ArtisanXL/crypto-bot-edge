@@ -7,5 +7,6 @@ export * from "./planner.ts";
 export * from "./risk.ts";
 export * from "./store.ts";
 export * from "./strategies/fixed-weight.ts";
+export * from "./strategies/trend-basket.ts";
 export * from "./strategy.ts";
 export * from "./time.ts";

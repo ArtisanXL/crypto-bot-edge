@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
+import type { Clock } from "@crypto-bot-edge/core";
 import { DAY_MS, parseTradingAccountConfig } from "@crypto-bot-edge/core";
-import { SYNTHETIC_INSTRUMENTS } from "@crypto-bot-edge/exchanges";
+import { SYNTHETIC_INSTRUMENTS, SyntheticMarketData } from "@crypto-bot-edge/exchanges";
 import { runBacktest, runBuyAndHold } from "./backtest.ts";
 
 const { values } = parseArgs({
@@ -35,11 +36,11 @@ const configInput = {
 	execution: {},
 	paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.0005" },
 };
+const spreadRate = 0.0002;
 const options = {
 	config: parseTradingAccountConfig(configInput),
-	instruments: SYNTHETIC_INSTRUMENTS,
-	seed,
-	spreadRate: 0.0002,
+	createMarketData: (clock: Clock) =>
+		new SyntheticMarketData({ instruments: SYNTHETIC_INSTRUMENTS, seed, spreadRate, clock }),
 	from,
 	to: from + days * DAY_MS,
 };
@@ -49,7 +50,7 @@ const report = {
 	codeVersion: git("rev-parse", "HEAD") + (git("status", "--porcelain") ? "-dirty" : ""),
 	period: { from: new Date(options.from).toISOString(), to: new Date(options.to).toISOString() },
 	seed,
-	spreadRate: options.spreadRate,
+	spreadRate,
 	config: options.config,
 	variantsTried: 1,
 	strategy: await runBacktest(options),

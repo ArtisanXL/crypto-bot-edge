@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { Decimal } from "./decimal.ts";
 import { createFixedWeightStrategy } from "./strategies/fixed-weight.ts";
+import { createTrendBasketStrategy } from "./strategies/trend-basket.ts";
 import type { Strategy } from "./strategy.ts";
 
 /** A decimal string between two bounds, both inclusive. */
@@ -20,11 +21,28 @@ const fixedWeightSchema = z.strictObject({
 		.refine((weights) => Object.keys(weights).length > 0, "Expected at least one instrument"),
 });
 
+/** Defaults follow Zarattini, Pagani and Barbon (2025), except for `maxScale`, which they set to 2. */
+const trendBasketSchema = z.strictObject({
+	kind: z.literal("trend-basket"),
+	instruments: z
+		.array(z.string().min(1))
+		.min(1)
+		.refine((ids) => new Set(ids).size === ids.length, "Expected unique instruments"),
+	lookbacks: z
+		.array(z.int().min(2).max(1000))
+		.min(1)
+		.default([5, 10, 20, 30, 60, 90, 150, 250, 360]),
+	volatilityWindow: z.int().min(2).max(1000).default(90),
+	targetVolatility: z.number().positive().max(2).default(0.25),
+	maxScale: z.number().positive().max(1).default(1),
+	resizeThreshold: z.number().min(0).max(1).default(0.2),
+});
+
 /** `mode` accepts only `paper`: live trading does not exist yet and cannot be configured. */
 export const tradingAccountConfigSchema = z.strictObject({
 	id: z.string().regex(/^[a-z0-9-]{1,40}$/u),
 	mode: z.literal("paper"),
-	strategy: z.discriminatedUnion("kind", [fixedWeightSchema]),
+	strategy: z.discriminatedUnion("kind", [fixedWeightSchema, trendBasketSchema]),
 	risk: z.strictObject({
 		maxPositionWeight: decimalBetween(0, 1).prefault("0.2"),
 		maxGrossExposure: decimalBetween(0, 1).prefault("1"),
@@ -54,5 +72,10 @@ export function parseTradingAccountConfig(input: TradingAccountConfigInput): Tra
 }
 
 export function createStrategy(config: TradingAccountConfig["strategy"]): Strategy {
-	return createFixedWeightStrategy(config);
+	switch (config.kind) {
+		case "fixed-weight":
+			return createFixedWeightStrategy(config);
+		case "trend-basket":
+			return createTrendBasketStrategy(config);
+	}
 }
