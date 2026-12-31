@@ -4,6 +4,7 @@
  "instruments": [
   {
    "id": "BTC-USDT",
+   "listedAt": 1735689600000,
    "tickSize": "0.1",
    "lotSize": "0.00001",
    "candles": [
@@ -293,6 +294,7 @@
   },
   {
    "id": "ETH-USDT",
+   "listedAt": 1735689600000,
    "tickSize": "0.01",
    "lotSize": "0.0001",
    "candles": [
@@ -582,6 +584,7 @@
   },
   {
    "id": "SOL-USDT",
+   "listedAt": 1735689600000,
    "tickSize": "0.01",
    "lotSize": "0.001",
    "candles": [

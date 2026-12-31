@@ -4,6 +4,7 @@
 	"type": "module",
 	"scripts": {
 		"start": "node src/main.ts",
+		"download": "node src/download-dataset.ts",
 		"check-archive": "node src/check-archive.ts",
 		"test": "vp test run"
 	},
