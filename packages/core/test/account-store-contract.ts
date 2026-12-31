@@ -4,6 +4,7 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
+	DrawdownState,
 	OrderRecord,
 } from "../src/index.ts";
 
@@ -53,6 +54,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			await access((store) => {
 				expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
 				expect(store.getRiskDay()).toBeNull();
+				expect(store.getDrawdown()).toBeNull();
 				expect(store.getLastPrices()).toEqual({});
 				expect(store.getStrategyState()).toBeNull();
 				expect(store.getExecutedCounts()).toEqual({});
@@ -89,6 +91,37 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getRiskDay()).toEqual(riskDay);
 			});
 			expect(await readEvents()).toEqual(events);
+		});
+
+		it("keeps the drawdown when other risk state changes, until it is cleared", async () => {
+			const { access } = await open();
+			const drawdown: DrawdownState = {
+				peakEquity: "10000.5",
+				lastEquity: "8000",
+				lastFullyPriced: false,
+				limitHit: true,
+				quotedPrices: { "BTC-USDT": ["50000", "50000.5"] },
+			};
+			await access((store) => {
+				store.setDrawdown(drawdown);
+			});
+			await access((store) => {
+				store.setKillSwitch({ engaged: true, reason: "test", changedAt: CREATED_AT });
+				store.setRiskDay({
+					day: "2026-01-02",
+					startEquity: "8000",
+					lastEquity: "8000",
+					lossLimitHit: false,
+				});
+			});
+			await access((store) => {
+				expect(store.getDrawdown()).toEqual(drawdown);
+				store.setDrawdown(null);
+			});
+			await access((store) => {
+				expect(store.getDrawdown()).toBeNull();
+				expect(store.getKillSwitch().engaged).toBe(true);
+			});
 		});
 
 		it("replaces last prices as a whole and keeps them when the risk day changes", async () => {

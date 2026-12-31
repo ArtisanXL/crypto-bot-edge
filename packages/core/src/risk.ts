@@ -10,6 +10,8 @@ export interface RiskLimits {
 	maxGrossExposure: Decimal;
 	/** Largest fall in equity since the start of the UTC day, as a fraction. */
 	maxDailyLoss: Decimal;
+	/** Fall in equity from its peak that engages the kill switch, as a fraction. */
+	maxDrawdown: Decimal;
 	/** Oldest quote that may back an opening order, in milliseconds. */
 	maxQuoteAgeMs: number;
 	/**
@@ -164,5 +166,106 @@ export function markRiskDay(
 			(current?.lossLimitHit ?? false) ||
 			equity.lte(0) ||
 			loss.gte(startEquity.times(maxDailyLoss)),
+	};
+}
+
+/** Equity is stored as decimal strings in the quote asset. */
+export interface DrawdownState {
+	peakEquity: string;
+	/** The previous reading. */
+	lastEquity: string;
+	/** Whether every holding had a fresh quote in the previous reading. */
+	lastFullyPriced: boolean;
+	/** Stays true until the owner releases the kill switch. */
+	limitHit: boolean;
+	quotedPrices: QuotedPrices;
+}
+
+/**
+ * Prices of the last two readings in which an instrument had a fresh quote, newest first, by
+ * instrument id. Both are the same after its first one.
+ */
+export type QuotedPrices = Record<string, [newest: string, previous: string]>;
+
+export interface EquityReading {
+	equity: Decimal;
+	/** Whether every holding had a fresh quote. */
+	fullyPriced: boolean;
+	quotedPrices: QuotedPrices;
+}
+
+/**
+ * Takes one equity reading for the drawdown limit. A holding without a fresh quote has the more
+ * favorable of its last two quoted prices, so that one bad quote is never counted twice.
+ * `freshPrices` holds the mid price of every instrument with a fresh quote.
+ */
+export function readEquity(
+	snapshot: AccountSnapshot,
+	freshPrices: ReadonlyMap<string, Decimal>,
+	previousPrices: QuotedPrices,
+): EquityReading {
+	const quotedPrices: QuotedPrices = Object.fromEntries(
+		Object.entries(previousPrices).filter(
+			([id]) => snapshot.positions.has(id) || freshPrices.has(id),
+		),
+	);
+	for (const [id, midPriceNow] of freshPrices) {
+		const valuation = snapshot.valuations.get(id);
+		if (valuation?.hasQuote !== false) {
+			const newest = (valuation?.price ?? midPriceNow).toString();
+			quotedPrices[id] = [newest, previousPrices[id]?.[0] ?? newest];
+		}
+	}
+	let { equity } = snapshot;
+	let fullyPriced = true;
+	for (const [id, quantity] of snapshot.positions) {
+		const valuation = snapshot.valuations.get(id);
+		if (valuation?.hasQuote && freshPrices.has(id)) {
+			continue;
+		}
+		fullyPriced = false;
+		const prices = previousPrices[id];
+		if (valuation && prices) {
+			const value = Decimal.max(quantity.times(prices[0]), quantity.times(prices[1]));
+			equity = equity.minus(quantity.times(valuation.price)).plus(value);
+		}
+	}
+	return { equity, fullyPriced, quotedPrices };
+}
+
+/**
+ * Adds one equity reading. A single bad reading changes nothing: the peak rises to the lower of
+ * the last two readings, and the limit is tested against the higher. The peak rises only when both
+ * were fully priced. Without a previous state, the first fully priced reading above zero becomes
+ * the peak, and any other reading returns null.
+ */
+export function markDrawdown(
+	previous: DrawdownState | null,
+	reading: EquityReading,
+	maxDrawdown: Decimal,
+): DrawdownState | null {
+	const { equity, fullyPriced, quotedPrices } = reading;
+	if (!previous) {
+		return fullyPriced && equity.gt(0)
+			? {
+					peakEquity: equity.toString(),
+					lastEquity: equity.toString(),
+					lastFullyPriced: true,
+					limitHit: false,
+					quotedPrices,
+				}
+			: null;
+	}
+	const canRaisePeak = fullyPriced && previous.lastFullyPriced;
+	const peak = canRaisePeak
+		? Decimal.max(previous.peakEquity, Decimal.min(previous.lastEquity, equity))
+		: new Decimal(previous.peakEquity);
+	const threshold = peak.times(new Decimal(1).minus(maxDrawdown));
+	return {
+		peakEquity: peak.toString(),
+		lastEquity: equity.toString(),
+		lastFullyPriced: fullyPriced,
+		limitHit: previous.limitHit || Decimal.max(previous.lastEquity, equity).lte(threshold),
+		quotedPrices,
 	};
 }

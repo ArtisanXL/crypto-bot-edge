@@ -40,6 +40,11 @@ export interface BacktestResult {
 	/** All rates are fractions, after fees, spread and slippage. */
 	netReturn: number;
 	maxDrawdown: number;
+	/**
+	 * Time of the first breach of the drawdown limit, ISO 8601 in UTC, or null without one. The
+	 * bot would have stopped opening positions here; the backtest trades on.
+	 */
+	drawdownLimitHitAt: string | null;
 	/** Annualized over 365 days from daily returns, with a zero risk-free rate. */
 	sharpe: number | null;
 	averageExposure: number;
@@ -122,7 +127,15 @@ export async function simulate(
 		lastPrices: store,
 		...config.paper,
 	});
-	const engine = new AccountEngine({ config, strategy, marketData, exchange, store, clock });
+	const engine = new AccountEngine({
+		config,
+		strategy,
+		marketData,
+		exchange,
+		store,
+		clock,
+		enforceDrawdownLimit: false,
+	});
 
 	const curve: Array<Point> = [];
 	const recordPoint = async () => {
@@ -162,8 +175,10 @@ export async function simulate(
 
 	const orders = [...store.orders.values()];
 	const { equity } = await exchange.getSnapshot();
+	const breach = store.events.find(({ type }) => type === "drawdown-limit-hit");
 	const result = {
 		...summarizeCurve(curve, config.paper.initialCash.toNumber()),
+		drawdownLimitHitAt: breach ? new Date(breach.time).toISOString() : null,
 		tradeCount: orders.filter((order) => order.status === "filled").length,
 		blockedOrRejectedCount: orders.filter(
 			(order) => order.status === "blocked" || order.status === "rejected",

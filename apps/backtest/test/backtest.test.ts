@@ -210,6 +210,60 @@ describe("a coin that stops trading", () => {
 	});
 });
 
+describe("the drawdown limit in a backtest", () => {
+	const crashDay = Date.UTC(2025, 0, 6);
+
+	/** Both coins, 40% of equity together, lose half of their price at 00:05 UTC on the crash day. */
+	function crashOptions() {
+		const base = haltedOptions(12, []);
+		return {
+			...base,
+			orderMinimum: "5",
+			dataset: datasetSchema.parse({
+				...base.dataset,
+				instruments: base.dataset.instruments.map((item) => ({
+					...item,
+					candles: item.candles.map((candle) =>
+						candle[0] < crashDay ? candle : [candle[0], 1, 1, 1, 1, 1000, 1000],
+					),
+					fillVolumes: item.fillVolumes.map((volume) =>
+						volume[0] < crashDay ? volume : [volume[0], "10", "10"],
+					),
+				})),
+			}),
+		};
+	}
+
+	it("records the first breach at the second reading", async () => {
+		expect(await runBacktest(crashOptions())).toMatchObject({
+			drawdownLimitHitAt: "2025-01-06T23:59:00.000Z",
+			blockedOrRejectedCount: 0,
+		});
+		expect((await runBacktest(haltedOptions(12, []))).drawdownLimitHitAt).toBeNull();
+	});
+
+	it("does not stop orders after the breach", async () => {
+		const buysLate: Strategy = {
+			...followsYesterday,
+			universe: ["GONE-USDT", "KEPT-USDT"],
+			decide: ({ candleOpenTime }) => ({
+				targets: new Map([
+					["GONE-USDT", 0.45],
+					["KEPT-USDT", candleOpenTime > crashDay ? 0.2 : 0],
+				]),
+				state: null,
+			}),
+		};
+		const { result, orders } = await simulate(crashOptions(), buysLate);
+		expect(result.drawdownLimitHitAt).not.toBeNull();
+		expect(
+			orders
+				.filter(({ createdAt }) => createdAt > crashDay + DAY_MS)
+				.map(({ side, instrumentId, status }) => `${side} ${instrumentId} ${status}`),
+		).toContain("buy KEPT-USDT filled");
+	});
+});
+
 describe("a backtest on recorded candles", () => {
 	it("gives the same result for the same inputs", async () => {
 		const first = await runBacktest(options());

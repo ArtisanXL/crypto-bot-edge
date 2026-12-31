@@ -29,6 +29,8 @@ export const tradingAccountConfigSchema = z.strictObject({
 		maxPositionWeight: decimalBetween(0, 1).prefault("0.2"),
 		maxGrossExposure: decimalBetween(0, 1).prefault("1"),
 		maxDailyLoss: decimalBetween(0.0001, 1).prefault("0.03"),
+		/** Capped at 20%, the largest loss the owner accepts. */
+		maxDrawdown: decimalBetween(0.0001, 0.2).prefault("0.2"),
 		maxQuoteAgeMs: z.int().positive().default(30_000),
 		maxUnpricedWeight: decimalBetween(0, 1).prefault("0"),
 	}),

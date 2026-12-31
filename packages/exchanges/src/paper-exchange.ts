@@ -7,6 +7,7 @@ import type {
 	MarketOrder,
 	OrderReport,
 	Quote,
+	Valuation,
 } from "@crypto-bot-edge/core";
 import { Decimal, expectedFillPrice, isValidQuote, midPrice } from "@crypto-bot-edge/core";
 
@@ -105,15 +106,19 @@ export class PaperExchange implements Exchange {
 		const quantities = new Map(
 			Object.entries(positions).map(([id, quantity]) => [id, new Decimal(quantity)]),
 		);
+		const valuations = new Map<string, Valuation>();
 		let equity = new Decimal(cash);
 		for (const [id, quantity] of quantities) {
-			const price = quotedPrices.get(id) ?? storedPrices[id]?.price;
-			if (price === undefined) {
+			const quotedPrice = quotedPrices.get(id);
+			const knownPrice = quotedPrice ?? storedPrices[id]?.price;
+			if (knownPrice === undefined) {
 				throw new Error(`No price for ${id}`);
 			}
+			const price = new Decimal(knownPrice);
+			valuations.set(id, { price, hasQuote: quotedPrice !== undefined });
 			equity = equity.plus(quantity.times(price));
 		}
-		return { equity, cash: new Decimal(cash), positions: quantities };
+		return { equity, cash: new Decimal(cash), positions: quantities, valuations };
 	}
 
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {

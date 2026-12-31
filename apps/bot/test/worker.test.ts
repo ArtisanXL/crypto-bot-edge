@@ -2,6 +2,7 @@ import {
 	createExecutionContext,
 	createScheduledController,
 	evictDurableObject,
+	runInDurableObject,
 	runDurableObjectAlarm,
 	waitOnExecutionContext,
 } from "cloudflare:test";
@@ -89,5 +90,45 @@ describe("trading account", () => {
 		expect((await callAccount("POST", "release-kill-switch")).killSwitch.engaged).toBe(false);
 		const engaged = await callAccount("POST", "engage-kill-switch");
 		expect(engaged.killSwitch).toMatchObject({ engaged: true, reason: "api" });
+	});
+
+	it("stops at the drawdown limit after an eviction and shows it until the release", async () => {
+		const account = exports.TradingAccount.getByName("paper-demo");
+		await callAccount("POST", "release-kill-switch");
+		await runInDurableObject(account, async (_instance, { storage }) => {
+			storage.kv.put("drawdown", {
+				peakEquity: "20000",
+				lastEquity: "10000",
+				lastFullyPriced: true,
+				limitHit: false,
+				quotedPrices: {},
+			});
+			await storage.setAlarm(Date.now());
+		});
+		await evictDurableObject(account);
+		await runDurableObjectAlarm(account);
+
+		const stopped = await callAccount("GET", "status");
+		expect(stopped.lastTick?.error).toBeNull();
+		expect(stopped.killSwitch).toMatchObject({ engaged: true, reason: "drawdown-limit" });
+		expect(stopped.drawdown).toMatchObject({ peakEquity: "20000", limitHit: true });
+
+		await evictDurableObject(account);
+		expect((await callAccount("GET", "status")).drawdown).toEqual(stopped.drawdown);
+		const released = await callAccount("POST", "release-kill-switch");
+		expect(released.killSwitch.engaged).toBe(false);
+		expect(released.drawdown).toBeNull();
+	});
+
+	it("does not let a waiting release undo a later stop", async () => {
+		const account = exports.TradingAccount.getByName("paper-demo");
+		await callAccount("POST", "engage-kill-switch");
+		await runInDurableObject(account, async (instance) => {
+			const release = instance.releaseKillSwitch("early");
+			await instance.engageKillSwitch("later");
+			await release;
+		});
+		const { killSwitch } = await callAccount("GET", "status");
+		expect(killSwitch).toMatchObject({ engaged: true, reason: "later" });
 	});
 });

@@ -1,4 +1,10 @@
-import type { CycleRecord, KillSwitchState, OrderRecord, RiskDay } from "@crypto-bot-edge/core";
+import type {
+	CycleRecord,
+	DrawdownState,
+	KillSwitchState,
+	OrderRecord,
+	RiskDay,
+} from "@crypto-bot-edge/core";
 import { AccountEngine, createStrategy } from "@crypto-bot-edge/core";
 import {
 	PaperExchange,
@@ -24,6 +30,8 @@ export interface TradingAccountStatus {
 	cash: string;
 	positions: Record<string, string>;
 	riskDay: RiskDay | null;
+	/** Null until the first valid equity reading, also after the release of a breach. */
+	drawdown: DrawdownState | null;
 	latestCycle: CycleRecord | null;
 	recentOrders: Array<OrderRecord>;
 	lastTick: TickOutcome | null;
@@ -113,6 +121,7 @@ export class TradingAccount extends DurableObject<Env> {
 				[...snapshot.positions].map(([id, quantity]) => [id, quantity.toString()]),
 			),
 			riskDay: this.#store.getRiskDay(),
+			drawdown: this.#store.getDrawdown(),
 			latestCycle: this.#store.getLatestCycle(),
 			recentOrders: this.#store.getRecentOrders(RECENT_ORDER_COUNT),
 			lastTick: this.ctx.storage.kv.get<TickOutcome>("last-tick") ?? null,
@@ -126,8 +135,21 @@ export class TradingAccount extends DurableObject<Env> {
 		await this.#serialize(async () => this.#engine.cancelOpeningOrders());
 	}
 
+	/**
+	 * Waits for a tick in progress. Does nothing when the switch was engaged or the drawdown limit
+	 * was hit during that wait, because the owner did not know about it.
+	 */
 	async releaseKillSwitch(reason: string): Promise<void> {
-		this.#engine.releaseKillSwitch(reason);
+		const readStop = () =>
+			JSON.stringify([this.#store.getKillSwitch(), this.#store.getDrawdown()?.limitHit ?? false]);
+		const requestedFor = readStop();
+		await this.#serialize(async () => {
+			if (readStop() === requestedFor) {
+				this.#engine.releaseKillSwitch(reason);
+			} else {
+				console.warn({ message: "kill-switch-release-skipped", accountId: this.#config.id });
+			}
+		});
 	}
 
 	async flatten(reason: string): Promise<void> {
