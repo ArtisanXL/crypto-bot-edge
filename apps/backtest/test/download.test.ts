@@ -269,6 +269,24 @@ describe("candles of the fill window", () => {
 		]);
 	});
 
+	it("never come from the next asset when the old one is selected after its last trade", async () => {
+		const server = archiveServer([
+			daily("LUNAUSDT", candleRows("2024-01-01", 386, LIQUID) + candleRows("2025-01-24", 9)),
+			fillsOf("LUNAUSDT", "2025-01-20", "2025-01-24", "2025-01-31"),
+		]);
+		const reused = new Map([["LUNAUSDT", "2025-01-24"]]);
+		const summary = await download(server, "2025-02-01", reused, "2025-01-20");
+		expect(readInstruments().map(({ fillVolumes: kept }) => kept)).toEqual([
+			fillVolumes("2025-01-20"),
+			[],
+		]);
+		expect(summary.fillGaps).toContainEqual({
+			instrumentId: "LUNA-USDT",
+			firstMissingDay: "2025-01-21",
+			days: 12,
+		});
+	});
+
 	it("give the same dataset hash for the same files and another one for other files", async () => {
 		const first = await hashOf("2025-01-01");
 		expect(await hashOf("2025-01-01")).toBe(first);

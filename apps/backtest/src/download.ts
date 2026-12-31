@@ -14,6 +14,9 @@ import { findFillGaps, findFillRanges } from "./fill-window.ts";
 import type { DayRange, FillGap } from "./fill-window.ts";
 
 const PARALLEL_DOWNLOADS = 8;
+/** Both days are included. Without a first day, reading starts with the oldest file. */
+type ReadRange = Pick<DayRange, "lastDay"> & Partial<DayRange>;
+
 const USDT_PAIR = /^[\p{L}\p{N}]+USDT$/u;
 
 export interface DownloadOptions {
@@ -136,13 +139,13 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		kind: "monthly" | "daily",
 		symbol: string,
 		interval: ArchiveInterval,
-		range: DayRange,
+		range: ReadRange,
 	) => {
 		const directory = `${kind}/klines/${symbol}/${interval}/`;
 		return (await list(directory)).flatMap((name) => {
 			const period = /-(\d{4}-\d{2}(?:-\d{2})?)\.zip$/u.exec(name)?.[1];
 			return period !== undefined &&
-				period >= range.firstDay.slice(0, period.length) &&
+				period >= (range.firstDay ?? "").slice(0, period.length) &&
 				period <= range.lastDay
 				? [{ name, period }]
 				: [];
@@ -152,7 +155,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 	const readCandles = async (
 		symbol: string,
 		interval: ArchiveInterval,
-		range: DayRange,
+		range: ReadRange,
 	): Promise<Array<ArchiveCandle>> => {
 		const candles: Array<ArchiveCandle> = [];
 		const read = async (name: string) => {
@@ -172,7 +175,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		}
 		return candles.filter(({ openTime }) => {
 			const day = utcDay(openTime);
-			return day >= range.firstDay && day <= range.lastDay;
+			return day >= (range.firstDay ?? "") && day <= range.lastDay;
 		});
 	};
 
@@ -183,7 +186,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		.toSorted();
 	let finished = 0;
 	const recorded = await mapInParallel(symbols, PARALLEL_DOWNLOADS, async (symbol) => {
-		const candles = await readCandles(symbol, "1d", { firstDay: "", lastDay });
+		const candles = await readCandles(symbol, "1d", { lastDay });
 		finished += 1;
 		options.onProgress?.(finished, symbols.length, "1d");
 		return toInstruments(symbol, candles, options.reusedTickers.get(symbol)).map((instrument) => ({
@@ -198,7 +201,12 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 	);
 	const needed = daily.flatMap(({ symbol, instrument }) => {
 		const range = ranges.get(instrument.id);
-		return range ? [{ symbol, instrument, range }] : [];
+		if (!range) {
+			return [];
+		}
+		const lastCandle = utcDay(instrument.candles.at(-1)?.[0] ?? instrument.listedAt);
+		const lastFillDay = lastCandle < range.lastDay ? lastCandle : range.lastDay;
+		return [{ symbol, instrument, range: { firstDay: range.firstDay, lastDay: lastFillDay } }];
 	});
 	let filled = 0;
 	const fills = await mapInParallel(
