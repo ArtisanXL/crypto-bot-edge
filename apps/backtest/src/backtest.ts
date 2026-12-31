@@ -20,6 +20,7 @@ import {
 	RecordedMarketData,
 	VALUATION_OFFSET_MS,
 } from "@crypto-bot-edge/exchanges";
+import { z } from "zod";
 import type { Dataset } from "./dataset.ts";
 import { toRecordedInstruments } from "./dataset.ts";
 
@@ -108,6 +109,7 @@ export async function simulate(
 	const exchange = new PaperExchange({
 		marketData,
 		store: new MemoryPaperStore(),
+		lastPrices: store,
 		...config.paper,
 	});
 	const engine = new AccountEngine({ config, strategy, marketData, exchange, store, clock });
@@ -148,7 +150,16 @@ export async function runBacktest(options: BacktestOptions): Promise<BacktestRes
 	return (await simulate(options)).result;
 }
 
-/** Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing. */
+/** First and newest close by instrument id, or null while there has been none. */
+const buyAndHoldStateSchema = z.record(
+	z.string(),
+	z.strictObject({ entryClose: z.number().nullable(), close: z.number().nullable() }),
+);
+
+/**
+ * Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing.
+ * The part of an instrument without a candle stays reserved for it.
+ */
 function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
 	return {
 		id: "buy-and-hold",
@@ -157,13 +168,23 @@ function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
 		universe,
 		lookback: 1,
 		decide: ({ universe: instrumentIds, candles, state }) => {
-			const closes = instrumentIds.map((id) => candles.get(id)?.at(-1)?.close ?? Number.NaN);
-			const entryCloses = Array.isArray(state) ? state.map(Number) : closes;
-			const growth = closes.map((close, index) => close / (entryCloses[index] ?? Number.NaN));
-			const total = growth.reduce((sum, value) => sum + value, 0);
+			const previous = buyAndHoldStateSchema.parse(state ?? {});
+			const holdings = instrumentIds.map((id) => {
+				const close = candles.get(id)?.at(-1)?.close ?? previous[id]?.close ?? null;
+				return { id, entryClose: previous[id]?.entryClose ?? close, close };
+			});
+			const growth = new Map(
+				holdings.map(({ id, entryClose, close }) => [
+					id,
+					entryClose === null || close === null ? 1 : close / entryClose,
+				]),
+			);
+			const total = [...growth.values()].reduce((sum, value) => sum + value, 0);
 			return {
-				targets: new Map(instrumentIds.map((id, index) => [id, (growth[index] ?? 0) / total])),
-				state: entryCloses,
+				targets: new Map([...growth].map(([id, value]) => [id, value / total])),
+				state: Object.fromEntries(
+					holdings.map(({ id, entryClose, close }) => [id, { entryClose, close }]),
+				),
 			};
 		},
 	};

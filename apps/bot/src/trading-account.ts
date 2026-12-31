@@ -66,6 +66,7 @@ export class TradingAccount extends DurableObject<Env> {
 		this.#exchange = new PaperExchange({
 			marketData,
 			store: new SqlPaperStore(ctx.storage),
+			lastPrices: this.#store,
 			...config.paper,
 		});
 		this.#engine = new AccountEngine({

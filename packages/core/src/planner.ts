@@ -13,20 +13,14 @@ export interface PlanInput {
 	targets: ReadonlyMap<string, number>;
 	snapshot: AccountSnapshot;
 	instruments: ReadonlyMap<string, Instrument>;
-	/** Mid price by instrument id. */
+	/** Mid price by instrument id. Without a price, an instrument can only be closed in full. */
 	prices: ReadonlyMap<string, Decimal>;
+	/** Instruments that get no trade, whatever their target or position. */
+	frozen: ReadonlySet<string>;
 	/** Fraction of equity kept out of sizing, to pay fees and slippage. */
 	cashBuffer: Decimal;
 	/** Changes smaller than this fraction of equity are skipped, except full closes. */
 	minTradeWeight: Decimal;
-}
-
-function requireEntry<T>(map: ReadonlyMap<string, T>, id: string, what: string): T {
-	const value = map.get(id);
-	if (value === undefined) {
-		throw new Error(`Missing ${what} for ${id}`);
-	}
-	return value;
 }
 
 /**
@@ -34,7 +28,7 @@ function requireEntry<T>(map: ReadonlyMap<string, T>, id: string, what: string):
  * Reducing trades come first. A reversal becomes a full close plus a separate opening trade.
  */
 export function planTrades(input: PlanInput): Array<PlannedTrade> {
-	const { targets, snapshot, instruments, prices } = input;
+	const { targets, snapshot, instruments, prices, frozen } = input;
 	const sizingEquity = Decimal.max(ZERO, snapshot.equity).times(
 		new Decimal(1).minus(input.cashBuffer),
 	);
@@ -42,12 +36,21 @@ export function planTrades(input: PlanInput): Array<PlannedTrade> {
 	const reducing: Array<PlannedTrade> = [];
 	const opening: Array<PlannedTrade> = [];
 
-	const instrumentIds = [...new Set([...targets.keys(), ...snapshot.positions.keys()])].toSorted();
+	const instrumentIds = [...new Set([...targets.keys(), ...snapshot.positions.keys()])]
+		.filter((id) => !frozen.has(id))
+		.toSorted();
 	for (const instrumentId of instrumentIds) {
-		const instrument = requireEntry(instruments, instrumentId, "instrument");
-		const price = requireEntry(prices, instrumentId, "price");
+		const instrument = instruments.get(instrumentId);
+		if (!instrument) {
+			throw new Error(`Missing instrument for ${instrumentId}`);
+		}
+		const price = prices.get(instrumentId);
+		const weight = targets.get(instrumentId) ?? 0;
+		if (!price && weight !== 0) {
+			continue;
+		}
 		const position = snapshot.positions.get(instrumentId) ?? ZERO;
-		const target = sizingEquity.times(targets.get(instrumentId) ?? 0).div(price);
+		const target = price ? sizingEquity.times(weight).div(price) : ZERO;
 
 		const add = (
 			list: Array<PlannedTrade>,
@@ -56,11 +59,11 @@ export function planTrades(input: PlanInput): Array<PlannedTrade> {
 			isClose: boolean,
 		) => {
 			const quantity = roundDownToStep(delta.abs(), instrument.lotSize);
-			const value = quantity.times(price);
-			if (quantity.isZero() || value.lt(instrument.minNotional)) {
+			const value = price?.times(quantity);
+			if (quantity.isZero() || value?.lt(instrument.minNotional)) {
 				return;
 			}
-			if (!isClose && value.lt(minTradeValue)) {
+			if (!isClose && value?.lt(minTradeValue)) {
 				return;
 			}
 			list.push({ instrumentId, side: delta.gt(0) ? "buy" : "sell", quantity, reduceOnly });

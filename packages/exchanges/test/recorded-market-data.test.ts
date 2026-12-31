@@ -45,12 +45,13 @@ function setUp(fillVolumes: Array<RecordedVolume>) {
 		execution: {},
 		paper: { initialCash: "1000", feeRate: "0.001", slippageRate: "0.001" },
 	});
+	const store = new MemoryAccountStore();
 	const exchange = new PaperExchange({
 		marketData,
 		store: new MemoryPaperStore(),
+		lastPrices: store,
 		...config.paper,
 	});
-	const store = new MemoryAccountStore();
 	const strategy = createStrategy(config.strategy);
 	const engine = new AccountEngine({ config, strategy, marketData, exchange, store, clock });
 	return { clock, marketData, exchange, store, engine };

@@ -36,6 +36,8 @@ export const tradingAccountConfigSchema = z.strictObject({
 		minTradeWeight: decimalBetween(0, 0.5).prefault("0.01"),
 		/** How long planned orders of a rebalance may wait for submission. */
 		planTtlMs: z.int().positive().default(3_600_000),
+		/** How long a decision waits for missing candles, counted from the close of the candle. */
+		missingCandleGraceMs: z.int().min(0).default(2_100_000),
 		/** How long an order the exchange does not know stays unresolved. */
 		unknownOrderGraceMs: z.int().positive().default(120_000),
 	}),

@@ -5,6 +5,7 @@ import type {
 	CycleSave,
 	JsonValue,
 	KillSwitchState,
+	LastPrices,
 	OrderRecord,
 	OrderStatus,
 	RiskDay,
@@ -63,6 +64,14 @@ export class SqlAccountStore implements AccountStore {
 
 	setRiskDay(day: RiskDay): void {
 		this.#storage.kv.put("risk-day", day);
+	}
+
+	getLastPrices(): LastPrices {
+		return this.#storage.kv.get<LastPrices>("last-prices") ?? {};
+	}
+
+	setLastPrices(prices: LastPrices): void {
+		this.#storage.kv.put("last-prices", prices);
 	}
 
 	getStrategyState(): JsonValue {

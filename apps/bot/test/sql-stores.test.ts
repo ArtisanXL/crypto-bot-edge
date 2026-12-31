@@ -1,8 +1,11 @@
+import type { MarketData } from "@crypto-bot-edge/core";
+import { Decimal } from "@crypto-bot-edge/core";
 import { describeAccountStore } from "@crypto-bot-edge/core/testing";
+import { PaperExchange } from "@crypto-bot-edge/exchanges";
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { exports } from "cloudflare:workers";
 import { expect, it } from "vite-plus/test";
-import { SqlAccountStore } from "../src/sql-stores.ts";
+import { SqlAccountStore, SqlPaperStore } from "../src/sql-stores.ts";
 
 const ACCOUNT = exports.TradingAccount.getByName("paper-demo");
 
@@ -73,7 +76,34 @@ it("loads data written by the first release and reads what it lacks as empty", a
 		expect(store.getLatestCycle()).toEqual(JSON.parse(cycle));
 		expect(store.getOrdersByStatus(["planned"])).toEqual([JSON.parse(order)]);
 		expect(store.getRiskDay()).toEqual(riskDay);
+		expect(store.getLastPrices()).toEqual({});
 		expect(store.getStrategyState()).toEqual({ closes: [1, 2] });
 		expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
 	});
+});
+
+it("values a position without a quote at its last price after an eviction", async () => {
+	await clearStorage();
+	await accessStorage((storage) => {
+		storage.kv.put("paper-ledger", { cash: "8500", positions: { "BTC-USDT": "0.03" } });
+		new SqlAccountStore(storage, () => {}).setLastPrices({
+			"BTC-USDT": { price: "50000", timestamp: 1_767_312_300_000 },
+		});
+	});
+	const marketData: MarketData = {
+		getInstruments: async () => [],
+		getCandles: async () => [],
+		getQuotes: async () => [],
+	};
+	const { equity } = await accessStorage(async (storage) =>
+		new PaperExchange({
+			marketData,
+			store: new SqlPaperStore(storage),
+			lastPrices: new SqlAccountStore(storage, () => {}),
+			initialCash: new Decimal(10_000),
+			feeRate: new Decimal(0),
+			slippageRate: new Decimal(0),
+		}).getSnapshot(),
+	);
+	expect(equity.toString()).toBe("10000");
 });
