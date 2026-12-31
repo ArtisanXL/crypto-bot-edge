@@ -80,7 +80,7 @@ When you report results:
 - Give net return, maximum drawdown, Sharpe ratio, trade count, exposure, the period, and a buy-and-hold comparison.
 - Say so plainly if the edge disappears after costs. That is still a useful result.
 
-The built-in backtest uses synthetic prices, so it can show that a strategy runs correctly but not that it makes money.
+The built-in backtest uses made-up prices, so it can show that a strategy runs correctly but not that it makes money.
 
 ## Dependency updates
 

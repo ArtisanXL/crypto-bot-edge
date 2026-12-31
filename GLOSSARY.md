@@ -97,7 +97,7 @@ _Avoid_: Stop loss (when it means the daily loss limit)
 ### Modes
 
 **Backtest**:
-A strategy run over historical or synthetic prices with a simulated clock.
+A strategy run over recorded prices with a simulated clock.
 
 **Paper**:
 Trading in real time with simulated funds in our own simulator, including fees and slippage.

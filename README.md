@@ -24,10 +24,10 @@ You need Node.js 22.19 or later in the 22 line, 24.11 or later in the 24 line, o
 git clone https://github.com/ArtisanXL/crypto-bot-edge.git
 cd crypto-bot-edge
 pnpm install
-pnpm backtest --from 2025-01-01 --days 365 --seed 1
+pnpm backtest
 ```
 
-The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. The prices are synthetic, so the numbers show that the engine works and say nothing about real markets.
+The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. It replays a small file of made-up prices, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
 ## Run the Worker locally
 
@@ -87,7 +87,7 @@ The Worker is named `crypto-bot-edge-paper` and needs a Workers secret called `A
 | Path | Contents |
 |---|---|
 | `packages/core` | Strategy interface, trade planner, risk layer, account engine. No Cloudflare APIs. |
-| `packages/exchanges` | Paper exchange and synthetic market data |
+| `packages/exchanges` | Paper exchange, recorded and synthetic market data |
 | `apps/bot` | The Worker: HTTP API, cron trigger, one Durable Object per trading account |
 | `apps/backtest` | Local backtest command |
 | `docs/adr` | Architecture decisions and their reasons |
@@ -102,7 +102,7 @@ Project terms are defined in [GLOSSARY.md](GLOSSARY.md).
 | `pnpm check` | Check formatting, lint, and types |
 | `pnpm format` | Fix formatting |
 | `pnpm test` | Run all tests |
-| `pnpm backtest` | Run a backtest. Options: `--from`, `--days`, `--seed` |
+| `pnpm backtest` | Run a backtest. Options: `--data`, `--from`, `--days` |
 | `pnpm dev` | Run the Worker locally |
 | `pnpm deploy:dry-run` | Build and validate the Worker without uploading it |
 

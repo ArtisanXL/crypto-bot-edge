@@ -1,0 +1,127 @@
+import type {
+	Candle,
+	CandleRequest,
+	Clock,
+	Instrument,
+	MarketData,
+	Quote,
+} from "@crypto-bot-edge/core";
+import { DAY_MS, Decimal, lastClosedOpenTime, ZERO } from "@crypto-bot-edge/core";
+
+const MINUTE_MS = 60_000;
+/** Time after 00:00 UTC at which the trades from 00:05 to 00:35 are complete. */
+export const FILL_OFFSET_MS = 35 * MINUTE_MS;
+/** Time after 00:00 UTC from which the day's close is used, to value positions only. */
+export const VALUATION_OFFSET_MS = DAY_MS - MINUTE_MS;
+const FILL_WINDOW_START_MS = 5 * MINUTE_MS;
+
+/** Traded volume of one 5-minute candle. */
+export interface RecordedVolume {
+	/** UTC epoch ms, inclusive. */
+	openTime: number;
+	/** In the base asset, as a decimal string. */
+	baseVolume: string;
+	/** In the quote asset, as a decimal string. */
+	quoteVolume: string;
+}
+
+export interface RecordedInstrument extends Instrument {
+	/** Daily candles, open at 00:00 UTC. Missing days are left out. */
+	candles: ReadonlyArray<Candle>;
+	/** 5-minute candles. Only those that open from 00:05 to 00:30 UTC are used. */
+	fillVolumes: ReadonlyArray<RecordedVolume>;
+}
+
+interface RecordedSeries {
+	instrument: Instrument;
+	candles: ReadonlyMap<number, Candle>;
+	/** Volume-weighted price from 00:05 to 00:35 UTC, by the start of the day. */
+	fillPrices: ReadonlyMap<number, Decimal>;
+}
+
+function fillPricesByDay(volumes: ReadonlyArray<RecordedVolume>): Map<number, Decimal> {
+	const totals = new Map<number, { base: Decimal; quote: Decimal }>();
+	for (const { openTime, baseVolume, quoteVolume } of volumes) {
+		const day = Math.floor(openTime / DAY_MS) * DAY_MS;
+		const offset = openTime - day;
+		if (offset >= FILL_WINDOW_START_MS && offset < FILL_OFFSET_MS) {
+			const total = totals.get(day) ?? { base: ZERO, quote: ZERO };
+			totals.set(day, {
+				base: total.base.plus(baseVolume),
+				quote: total.quote.plus(quoteVolume),
+			});
+		}
+	}
+	return new Map(
+		[...totals].flatMap(([day, { base, quote }]) =>
+			base.gt(0) ? [[day, quote.div(base)] as const] : [],
+		),
+	);
+}
+
+/**
+ * Replays recorded prices against a simulated clock. Quotes have no spread, so put half of it
+ * into the slippage rate. From 00:35 UTC the quote is the volume-weighted price of 00:05 to 00:35,
+ * and from 23:59 UTC the day's close. An instrument without a price at that time gets no quote.
+ */
+export class RecordedMarketData implements MarketData {
+	readonly #clock: Clock;
+	readonly #series: ReadonlyMap<string, RecordedSeries>;
+
+	constructor(instruments: ReadonlyArray<RecordedInstrument>, clock: Clock) {
+		this.#clock = clock;
+		this.#series = new Map(
+			instruments.map(({ candles, fillVolumes, ...instrument }) => [
+				instrument.id,
+				{
+					instrument,
+					candles: new Map(candles.map((candle) => [candle.openTime, candle])),
+					fillPrices: fillPricesByDay(fillVolumes),
+				},
+			]),
+		);
+	}
+
+	async getInstruments(instrumentIds: ReadonlyArray<string>): Promise<Array<Instrument>> {
+		return instrumentIds.map((id) => this.#get(id).instrument);
+	}
+
+	/** Returns only the candles that were recorded, so the result can be shorter than requested. */
+	async getCandles(request: CandleRequest): Promise<Array<Candle>> {
+		const { instrumentId, interval, lastOpenTime, count } = request;
+		if (interval !== "1d") {
+			throw new Error("Only daily candles are recorded");
+		}
+		if (lastOpenTime > lastClosedOpenTime(this.#clock.now(), interval)) {
+			throw new Error("Requested a candle that is not closed yet");
+		}
+		const { candles } = this.#get(instrumentId);
+		return Array.from({ length: count }, (_, index) =>
+			candles.get(lastOpenTime - (count - 1 - index) * DAY_MS),
+		).flatMap((candle) => candle ?? []);
+	}
+
+	async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
+		const now = this.#clock.now();
+		const day = Math.floor(now / DAY_MS) * DAY_MS;
+		if (now < day + FILL_OFFSET_MS) {
+			throw new Error("There are no recorded quotes before 00:35 UTC");
+		}
+		const isValuation = now >= day + VALUATION_OFFSET_MS;
+		const timestamp = day + (isValuation ? VALUATION_OFFSET_MS : FILL_OFFSET_MS);
+		return instrumentIds.flatMap((instrumentId) => {
+			const { candles, fillPrices } = this.#get(instrumentId);
+			const close = candles.get(day)?.close;
+			const price = isValuation ? close && new Decimal(close) : fillPrices.get(day);
+			return price ? [{ instrumentId, bid: price, ask: price, timestamp }] : [];
+		});
+	}
+
+	#get(id: string): RecordedSeries {
+		const series = this.#series.get(id);
+		if (!series) {
+			throw new Error(`Unknown instrument ${id}`);
+		}
+		return series;
+	}
+}
