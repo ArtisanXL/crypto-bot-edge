@@ -7,11 +7,9 @@ import {
 import { findMissingDays, monthsBetween } from "./archive-coverage.ts";
 import type { MissingDays } from "./archive-coverage.ts";
 import type { Dataset } from "./dataset.ts";
-import { listCandidates } from "./dataset.ts";
+import { BITCOIN, listCandidates } from "./dataset.ts";
 
 type Instruments = Dataset["instruments"];
-
-const BITCOIN = "BTC-USDT";
 
 export interface FillGap extends MissingDays {
 	instrumentId: string;

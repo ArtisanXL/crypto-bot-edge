@@ -135,6 +135,10 @@ A strategy run over recorded prices with a simulated clock.
 A version of a strategy, or of the settings it runs with, that a backtest runs next to the others. The primary variant alone decides the outcome, and the informational ones only add context.
 _Avoid_: Baseline, which is a different strategy to compare with
 
+**Baseline**:
+A different strategy that a backtest runs next to the primary variant, to show whether the primary's rules add anything. It has no daily loss limit and does not count as a variant tried.
+_Avoid_: Variant, benchmark
+
 **Paper**:
 Trading in real time with simulated funds in our own simulator, including fees and slippage.
 _Avoid_: Demo, testnet

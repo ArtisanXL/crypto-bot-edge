@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Candle, Strategy, StrategyDecision, StrategyInput } from "../src/index.ts";
-import { createTrendBasketStrategy, DAY_MS, TREND_BASKET_LOOKBACKS } from "../src/index.ts";
+import {
+	createTrendBasketStrategy,
+	createVolatilityBasketStrategy,
+	DAY_MS,
+	TREND_BASKET_LOOKBACKS,
+} from "../src/index.ts";
 
 const FIRST_DAY = Date.UTC(2024, 0, 1);
 const strategy = createTrendBasketStrategy();
@@ -216,5 +221,48 @@ describe("a trend basket with other lookbacks", () => {
 	it("needs at least one lookback", () => {
 		expect(() => createTrendBasketStrategy({ lookbacks: [] })).toThrow("lookback");
 		expect(() => createTrendBasketStrategy({ lookbacks: [1.5] })).toThrow("lookback");
+	});
+});
+
+describe("the volatility-sized basket", () => {
+	const volatilityBasket = createVolatilityBasketStrategy();
+	const decideAlways = (candles: Record<string, ReadonlyArray<Candle>>) =>
+		decide(candles, { using: volatilityBasket });
+
+	it.each([
+		["4.17% at a volatility of 50%", SPREAD_FOR_50_PERCENT, 0.0417],
+		["8.33% at a volatility of 20%", SPREAD_FOR_20_PERCENT, 0.0833],
+	])("targets %s, also in a falling coin", (_, spread, weight) => {
+		const rising = risingCloses(91, spread);
+		const { targets } = decideAlways({
+			UP: candlesOf(rising),
+			DOWN: candlesOf(rising.map((close, index) => close * 0.99 ** index)),
+		});
+		expect(targets.get("UP")).toBeCloseTo(weight, 4);
+		expect(targets.get("DOWN")).toBeCloseTo(weight, 3);
+	});
+
+	it("has the targets of the trend basket while every trend model is long", () => {
+		const candles = {
+			A: candlesOf(risingCloses(400, SPREAD_FOR_50_PERCENT)),
+			B: candlesOf(risingCloses(400, SPREAD_FOR_20_PERCENT)),
+			C: candlesOf(risingCloses(400, 0.09), { 380: 5 }),
+		};
+		const primary = decide(candles);
+		expect([...(primary.longModelCounts?.values() ?? [])]).toEqual([9, 9, 9]);
+		expect(decideAlways(candles).targets).toEqual(primary.targets);
+	});
+
+	it("holds nothing in a coin without 90 daily returns since its last long gap", () => {
+		const { targets, longModelCounts } = decideAlways({
+			NEW: candlesOf(risingCloses(90, 0)),
+			BROKEN: candlesOf(risingCloses(120, 0), { 100: 8 }),
+		});
+		expect(targets.size).toBe(0);
+		expect([...(longModelCounts?.values() ?? [])]).toEqual([0, 0]);
+	});
+
+	it("chooses its coins like the trend basket", () => {
+		expect(volatilityBasket.universe).toEqual(strategy.universe);
 	});
 });

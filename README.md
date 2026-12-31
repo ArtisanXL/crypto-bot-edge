@@ -53,7 +53,14 @@ The starting cash, costs and order minimum come from the [run registration](apps
 
 `variantsTried` is 3: the primary, the long lookbacks and the fixed universe. Costs, the delay and the order minimum are not strategy rules, so they do not count.
 
-The report has no comparison with a benchmark yet.
+`baselines` holds four other strategies to compare the primary with, at 20 bps and with the same fills and order minimum. The daily loss limit is off for them, and like in every backtest the drawdown limit is only recorded. They do not count as variants.
+
+| `baseline` | What it holds |
+|---|---|
+| `hold-bitcoin` | Bitcoin, bought once |
+| `hold-basket` | The coins of the first month, bought once in equal parts and never resized. A settled coin leaves cash. With fewer than 12 eligible coins, the parts are larger. A coin that is halted on the first day is bought later, and may then be adjusted again. |
+| `volatility-basket` | The primary without its trend filter: the same monthly universe, volatility sizing and drift band, but always fully long |
+| `single-model` | The primary with only its 20-day lookback |
 
 A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 
