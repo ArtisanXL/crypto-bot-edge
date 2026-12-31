@@ -72,6 +72,18 @@ The starting cash, costs and order minimum come from the [run registration](apps
 
 The versions are correlated, so the count is a fixed hurdle and not a significance test. `randomTiming` is `null` when the period is too short for 1,000 different shifts of at least 90 days in both directions, which takes 1,179 days. The made-up prices cover less than that.
 
+`bootstrap` and `deflatedSharpe` show how much luck could explain the primary at 20 bps. Both are for information and never affect the outcome.
+
+`bootstrap` puts the daily returns together again 1,000 times from random blocks of 20 consecutive days, so that days which move together stay together. A block that reaches the end of the period continues at its start. The primary and the `volatility-basket` baseline always use the same days. `sharpe` is the annualized Sharpe ratio of the primary, and `sharpeDifference` is that ratio minus the one of the baseline. Each shows the value `measured` in the run and the range from `low` to `high` that holds the middle 95% of the draws. It is `null` when a ratio is undefined, or when the period is not longer than one block.
+
+`deflatedSharpe` compares the Sharpe ratio with the best one that several strategies without any edge would reach by luck, after [Bailey and López de Prado](https://papers.ssrn.com/abstract=2460551). It is `null` when the primary has no Sharpe ratio.
+
+| Field | Meaning |
+|---|---|
+| `dailySharpe`, `dayCount`, `skewness`, `kurtosis` | Of the daily returns. The Sharpe ratio is not annualized here, and the kurtosis of a normal distribution is 3. |
+| `observedVariance`, `usedVariance` | Variance of the daily Sharpe ratio across the variants in `variantsTried`, and the larger of that and `1/(dayCount - 1)` |
+| `trials` | For 3, 10, 50 and 100 independent strategies tried (`count`), because the number of earlier ones is unknown: the annualized Sharpe ratio expected from luck alone (`luckySharpe`), and the confidence that the true one is above it (`probability`), which is the Deflated Sharpe Ratio. It treats days as independent. Variants of one strategy are not independent, so `variantsTried` is not a row of this table. |
+
 A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 
 ## Download real prices

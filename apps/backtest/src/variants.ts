@@ -75,11 +75,13 @@ export function createInformationalVariants(
 }
 
 /**
- * Number of different strategy rules among these variants. The order minimum is a setting of the
- * account and not of the strategy, so it does not count.
+ * The first of these variants with each different strategy rule. The order minimum is a setting of
+ * the account and not of the strategy, so a variant that changes only that is left out.
  */
-export function countStrategyRules(variants: ReadonlyArray<VariantSettings>): number {
-	return new Set(
-		variants.map(({ lookbacks, fixedUniverse }) => JSON.stringify([lookbacks, fixedUniverse])),
-	).size;
+export function selectDistinctVariants<T extends VariantSettings>(
+	variants: ReadonlyArray<T>,
+): Array<T> {
+	const ruleOf = ({ lookbacks, fixedUniverse }: T) => JSON.stringify([lookbacks, fixedUniverse]);
+	const rules = variants.map(ruleOf);
+	return variants.filter((variant, index) => rules.indexOf(ruleOf(variant)) === index);
 }
