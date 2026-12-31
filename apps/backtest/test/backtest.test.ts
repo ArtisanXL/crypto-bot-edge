@@ -500,8 +500,8 @@ describe("the details of a result", () => {
 	it("splits the profit by coin, settlements included", async () => {
 		const { result } = await simulate(haltedOptions(14, daysFrom(5, 25)));
 		expect(result.byInstrument).toEqual({
-			"GONE-USDT": { netProfit: "-2.04", fees: "0.04", tradeCount: 1 },
-			"KEPT-USDT": { netProfit: "-0.02", fees: "0.02", tradeCount: 1 },
+			"GONE-USDT": { netProfit: "-2.03800000", fees: "0.04", tradeCount: 1 },
+			"KEPT-USDT": { netProfit: "-0.02000000", fees: "0.02", tradeCount: 1 },
 		});
 		expect(result.tradeCount).toBe(2);
 	});
@@ -603,9 +603,9 @@ describe("a backtest on recorded candles", () => {
 		expect(result.maxDrawdown).toBeCloseTo(complete.maxDrawdown, 2);
 	});
 
-	it("refuses data that is not a fixture", async () => {
+	it("refuses real data outside a registered run", async () => {
 		const real: Dataset = { ...fixture, kind: "archive" };
-		await expect(runBacktest(options("0.001", real))).rejects.toThrow("Only fixture datasets");
+		await expect(runBacktest(options("0.001", real))).rejects.toThrow("registered run");
 	});
 
 	it("refuses a dataset with candles out of order or not at midnight", () => {

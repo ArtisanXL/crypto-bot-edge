@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { checkPair } from "../src/archive-coverage.ts";
+import { checkPair, findMissingPairs } from "../src/archive-coverage.ts";
 import { fetchArchiveFile, parseCandles, readZippedText } from "../src/archive.ts";
 
 const pair = {
@@ -36,6 +36,23 @@ const check = async (lastTradingDay: string) =>
 const failing = async () => {
 	throw new Error("status 403");
 };
+
+const instrument = (id: string, ...days: ReadonlyArray<string>) => ({
+	id,
+	listedAt: 1,
+	tickSize: "1",
+	lotSize: "1",
+	candles: days.map((day): [number, number, number, number, number, number, number] => [
+		Date.parse(day),
+		1,
+		1,
+		1,
+		1,
+		1,
+		1,
+	]),
+	fillVolumes: [],
+});
 
 describe("archive files", () => {
 	it("refuses a damaged file", () => {
@@ -105,5 +122,26 @@ describe("coverage of a delisted pair", () => {
 			status: "error",
 			error: "Error: status 403",
 		});
+	});
+});
+
+describe("registered delisted pairs in a dataset", () => {
+	it.each([
+		["present on the last trading day", [instrument("ABC-USDT", "2022-05-13")], []],
+		["present until one day before it", [instrument("ABC-USDT", "2022-05-12")], []],
+		["ending two days before it", [instrument("ABC-USDT", "2022-05-11")], ["ABCUSDT"]],
+		["absent", [instrument("XABC-USDT", "2022-05-13")], ["ABCUSDT"]],
+		[
+			"there only as the asset that reused the ticker",
+			[instrument("ABC-USDT", "2022-05-31")],
+			["ABCUSDT"],
+		],
+		[
+			"split by a gap, with the last part in time",
+			[instrument("ABC-USDT", "2022-03-01"), instrument("ABC-USDT:2022-05-01", "2022-05-13")],
+			[],
+		],
+	])("are found when %s", (_name, instruments, missing) => {
+		expect(findMissingPairs({ instruments }, [pair])).toEqual(missing);
 	});
 });

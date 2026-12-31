@@ -27,7 +27,7 @@ pnpm install
 pnpm backtest
 ```
 
-The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
+The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. The report ends in a [verdict](#verdict). Real prices are accepted only in the [registered run](#run-on-real-prices).
 
 The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds the primary variant: one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
 
@@ -84,6 +84,29 @@ The versions are correlated, so the count is a fixed hurdle and not a significan
 | `observedVariance`, `usedVariance` | Variance of the daily Sharpe ratio across the variants in `variantsTried`, and the larger of that and `1/(dayCount - 1)` |
 | `trials` | For 3, 10, 50 and 100 independent strategies tried (`count`), because the number of earlier ones is unknown: the annualized Sharpe ratio expected from luck alone (`luckySharpe`), and the confidence that the true one is above it (`probability`), which is the Deflated Sharpe Ratio. It treats days as independent. Variants of one strategy are not independent, so `variantsTried` is not a row of this table. |
 
+### Verdict
+
+`verdict` checks six criteria on the primary at 20 bps. Their thresholds are in the run registration and were fixed before the first run on real prices. All six must hold.
+
+| `criterion` | Holds when |
+|---|---|
+| `drawdown` | `maxDrawdown` is below 20% |
+| `volatility-basket-sharpe` | The Sharpe ratio is above that of the `volatility-basket` baseline |
+| `random-timing` | At least 950 of the 1,000 shifted versions are beaten |
+| `recent-period` | From 2025-04-01, the net return is at least that of the `volatility-basket` baseline, or the drawdown is smaller |
+| `profit` | The total net profit is above zero, and no coin supplies more than half of it |
+| `delay` | The Sharpe ratio is above zero, and the run with targets one day late keeps at least half of it |
+
+Each criterion lists its `checks` with the `value`, the comparison `needed`, the `threshold` and whether it `holds`. `needs` says whether all checks or any one of them must hold. A value or threshold that is missing or not finite is shown as `null` and fails the criterion.
+
+| `outcome` | Meaning |
+|---|---|
+| `pass` | All criteria hold. A reason to trade on paper, not a forecast of profit. |
+| `fail` | At least one criterion fails |
+| `inconclusive: survivorship bias` | All criteria hold, but the dataset lacks registered delisted pairs or they end more than a day early. `missingDelistedPairs` names them. |
+
+The made-up prices contain no delisted pairs and are too short for random timing, so their outcome is always `fail` and says nothing about the strategy.
+
 A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 
 ## Download real prices
@@ -91,6 +114,14 @@ A coin without its newest daily candle, or without trades from 00:05 to 00:35 UT
 `pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. For every coin that the monthly rule ever selected in the backtest period, and for Bitcoin, it adds the 5-minute candles from 00:05 to 00:35 UTC, which set the fill prices. It checks every file against its published checksum and stops at the first problem. Run it again to resume: finished files are not downloaded twice. A pair that misses more than 7 days, or whose ticker was reused for another coin, becomes two instruments. The archive has no tick and lot sizes, so they are estimated from the decimals of the prices and volumes. The files stay on your computer and are ignored by git.
 
 The summary shows the SHA-256 of the dataset and what to review before any result is calculated: days without fill prices (`fillGaps`) and daily closes that moved by more than a factor of three (`extremeMoves`). It contains no strategy results.
+
+## Run on real prices
+
+`pnpm backtest --data data/dataset.json` runs the registered period on the downloaded dataset. The path is relative to `apps/backtest`. The run is refused unless all of these match the current commit:
+
+- The working tree has no uncommitted changes, new files included.
+- The registration is the committed one, and the period is the registered one.
+- The SHA-256 of the dataset is the one in `apps/backtest/registrations/trend-basket-dataset.json`, which must be for the same registration and period. Until that file is committed, every real dataset is refused.
 
 ## Run the Worker locally
 
