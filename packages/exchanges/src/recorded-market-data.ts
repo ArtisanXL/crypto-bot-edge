@@ -128,19 +128,32 @@ export class RecordedMarketData implements MarketData {
 	/** Whether an instrument that can still return has no fill price today. */
 	isHalted(instrumentId: string): boolean {
 		const today = Math.floor(this.#clock.now() / DAY_MS) * DAY_MS;
-		return !this.isDelisted(instrumentId) && this.#fillPrice(instrumentId, today) === undefined;
+		return (
+			this.#isListed(instrumentId) &&
+			!this.isDelisted(instrumentId) &&
+			this.#fillPrice(instrumentId, today) === undefined
+		);
 	}
 
 	/**
-	 * Whether more than `MAX_MISSING_CANDLES` of the newest closed daily candles are missing.
-	 * This is also true before an instrument is listed.
+	 * Whether more than `MAX_MISSING_CANDLES` of the newest closed daily candles of a listed
+	 * instrument are missing.
 	 */
 	isDelisted(instrumentId: string): boolean {
 		const { candles } = this.#get(instrumentId);
 		const newest = lastClosedOpenTime(this.#clock.now(), "1d");
-		return Array.from({ length: MAX_MISSING_CANDLES + 1 }, (_, age) => newest - age * DAY_MS).every(
-			(openTime) => !candles.has(openTime),
+		return (
+			this.#isListed(instrumentId) &&
+			Array.from({ length: MAX_MISSING_CANDLES + 1 }, (_, age) => newest - age * DAY_MS).every(
+				(openTime) => !candles.has(openTime),
+			)
 		);
+	}
+
+	/** Whether the first daily candle has closed. */
+	#isListed(instrumentId: string): boolean {
+		const [firstOpenTime = Infinity] = this.#get(instrumentId).candles.keys();
+		return firstOpenTime <= lastClosedOpenTime(this.#clock.now(), "1d");
 	}
 
 	/** Undefined when `day` has no trades in the fill window, or the day before has no candle. */

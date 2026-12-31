@@ -8,11 +8,13 @@ import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
 import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
 import type {
+	AccountEvent,
 	AccountStore,
 	CycleRecord,
 	ExecutedCounts,
 	LastPrices,
 	OrderRecord,
+	CycleSave,
 	StrategyBinding,
 	StrategyStateRecord,
 } from "./store.ts";
@@ -20,7 +22,9 @@ import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
 import { assertValidLongModelCounts, assertValidTargets } from "./strategy.ts";
 import type { Clock } from "./time.ts";
-import { intervalMs, lastClosedOpenTime, utcDay } from "./time.ts";
+import { intervalMs, lastClosedOpenTime, utcDay, utcMonthStart } from "./time.ts";
+import type { UniverseRecord, UniverseSource } from "./universe.ts";
+import { reselectUniverse } from "./universe.ts";
 
 export interface EngineDependencies {
 	config: TradingAccountConfig;
@@ -29,6 +33,8 @@ export interface EngineDependencies {
 	exchange: Exchange;
 	store: AccountStore;
 	clock: Clock;
+	/** Needed only by a strategy with a monthly universe. */
+	universeSource?: UniverseSource;
 	/**
 	 * False only in backtests: the first breach of the drawdown limit is then recorded, but does
 	 * not engage the kill switch. Defaults to true.
@@ -42,6 +48,21 @@ interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" |
 	 * models; a flatten always sets every count to 0.
 	 */
 	longModelCounts: ReadonlyMap<string, number> | undefined;
+	/** Every instrument that the strategy may hold after this cycle. */
+	universe: ReadonlyArray<string>;
+	/** Instruments that enter the universe in this cycle. Their executed count starts at 0. */
+	entrants: ReadonlySet<string>;
+}
+
+/** The universe to decide on, and what a reselection for it changed. */
+interface DecisionUniverse {
+	/** Null while no reselection has ever succeeded. Delisted instruments are left out. */
+	instrumentIds: ReadonlyArray<string> | null;
+	entrants: ReadonlySet<string>;
+	/** To save with the cycle. Undefined without a successful reselection. */
+	reselected?: UniverseRecord;
+	/** To record once the cycle is saved, or a failure also when the decision is postponed. */
+	event?: Pick<AccountEvent, "type" | "data">;
 }
 
 interface AccountView {
@@ -123,14 +144,40 @@ function countsAfterPlanning(input: {
 /**
  * Runs one trading account. Backtest, paper and live all use this class.
  *
- * `tick`, `cancelOpeningOrders`, `releaseKillSwitch` and `flatten` must never overlap; the host
- * serializes them. `engageKillSwitch` is synchronous and may be called while a tick is in progress.
+ * `tick`, `cancelOpeningOrders`, `releaseKillSwitch`, `flatten` and `markDelisted` must never
+ * overlap; the host serializes them. `engageKillSwitch` is synchronous and may be called while a tick is in progress.
  */
 export class AccountEngine {
 	readonly #deps: EngineDependencies;
 
 	constructor(deps: EngineDependencies) {
+		if (deps.strategy.universe.kind === "monthly" && !deps.universeSource) {
+			throw new Error(`Strategy ${deps.strategy.id} needs a universe source`);
+		}
 		this.#deps = deps;
+	}
+
+	/** Ids of all instruments that the strategy may hold now. Empty before the first reselection. */
+	getUniverse(): Array<string> {
+		const { strategy, store } = this.#deps;
+		const instrumentIds =
+			strategy.universe.kind === "fixed"
+				? strategy.universe.instrumentIds
+				: (store.getUniverse()?.instrumentIds ?? []);
+		return this.#withoutDelisted(instrumentIds);
+	}
+
+	/**
+	 * Takes an instrument that can never trade again out of the universe for good. Its slot stays
+	 * empty until a later reselection. The host calls this after the position was settled.
+	 */
+	markDelisted(instrumentId: string): void {
+		const { store } = this.#deps;
+		const delisted = store.getDelisted();
+		if (!delisted.includes(instrumentId)) {
+			store.setDelisted([...delisted, instrumentId]);
+			this.#record("instrument-delisted", { instrumentId });
+		}
 	}
 
 	/** Safe to repeat: a closed candle is decided once, and orders are submitted once. */
@@ -210,8 +257,10 @@ export class AccountEngine {
 				driftBand: new Decimal(0),
 				frozen: new Set(),
 				longModelCounts: new Map(),
+				universe: this.getUniverse(),
+				entrants: new Set(),
 			},
-			undefined,
+			{},
 		);
 		await this.#executePlannedOrders();
 	}
@@ -263,8 +312,19 @@ export class AccountEngine {
 		) {
 			return;
 		}
-		const { universe } = strategy;
 		const lengthMs = intervalMs(strategy.interval);
+		const cycleId = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
+		const {
+			instrumentIds: universe,
+			entrants,
+			reselected,
+			event,
+		} = await this.#prepareUniverse(candleOpenTime + lengthMs);
+		if (!universe) {
+			this.#saveIdleCycle({ id: cycleId, candleOpenTime, createdAt });
+			this.#recordEvent(event);
+			return;
+		}
 		const binding: StrategyBinding = {
 			strategyId: strategy.id,
 			version: strategy.version,
@@ -299,6 +359,9 @@ export class AccountEngine {
 		}
 		if (frozen.size > universe.length / 2) {
 			this.#record("decision-postponed", { candleOpenTime, missing: [...frozen] });
+			if (!reselected) {
+				this.#recordEvent(event);
+			}
 			return;
 		}
 		for (const [instrumentId, series] of candles) {
@@ -310,15 +373,20 @@ export class AccountEngine {
 			candles,
 			state: previous?.state ?? null,
 		});
-		const targets = new Map([...decision.targets].filter(([id]) => !frozen.has(id)));
-		assertValidTargets(strategy, targets);
-		const { longModelCounts } = decision;
+		const delisted = new Set(store.getDelisted());
+		const targets = new Map(
+			[...decision.targets].filter(([id]) => !frozen.has(id) && !delisted.has(id)),
+		);
+		assertValidTargets(strategy, universe, targets);
+		const longModelCounts =
+			decision.longModelCounts &&
+			new Map([...decision.longModelCounts].filter(([id]) => !delisted.has(id)));
 		if (longModelCounts) {
-			assertValidLongModelCounts(strategy, longModelCounts, targets);
+			assertValidLongModelCounts(strategy, universe, longModelCounts, targets);
 		}
 		await this.#planCycle(
 			{
-				id: `${strategy.id}@${strategy.version}:${candleOpenTime}`,
+				id: cycleId,
 				kind: "rebalance",
 				candleOpenTime,
 				targets: Object.fromEntries(targets),
@@ -329,19 +397,89 @@ export class AccountEngine {
 				driftBand: config.execution.driftBand,
 				frozen,
 				longModelCounts,
+				universe,
+				entrants,
 			},
 			{
-				...binding,
-				lastCandleTimes: Object.fromEntries(
-					universe.flatMap((id) => {
-						const time = candles.has(id) ? candleOpenTime : lastCandleTimes.get(id);
-						return time === undefined ? [] : [[id, time]];
-					}),
-				),
-				state: decision.state,
+				universe: reselected,
+				strategyState: {
+					...binding,
+					lastCandleTimes: Object.fromEntries(
+						universe.flatMap((id) => {
+							const time = candles.has(id) ? candleOpenTime : lastCandleTimes.get(id);
+							return time === undefined ? [] : [[id, time]];
+						}),
+					),
+					state: decision.state,
+				},
 			},
 		);
+		this.#recordEvent(event);
 		await this.#executePlannedOrders();
+	}
+
+	/**
+	 * Reselects a monthly universe when `closeTime`, the close of the candle to decide on, is in a
+	 * newer month than the stored one. A failure keeps the stored universe, so the next cycle retries.
+	 */
+	async #prepareUniverse(closeTime: number): Promise<DecisionUniverse> {
+		const { strategy, store, universeSource } = this.#deps;
+		const { universe } = strategy;
+		const unchanged = { instrumentIds: this.getUniverse(), entrants: new Set<string>() };
+		if (universe.kind === "fixed" || !universeSource) {
+			return unchanged;
+		}
+		const monthStart = utcMonthStart(closeTime);
+		const previous = store.getUniverse();
+		if (previous && previous.monthStart >= monthStart) {
+			return unchanged;
+		}
+		try {
+			const { universe: reselected, unavailable } = await reselectUniverse({
+				source: universeSource,
+				rule: universe.rule,
+				monthStart,
+				previous,
+				delisted: new Set(store.getDelisted()),
+			});
+			const { instrumentIds } = reselected;
+			const old = previous?.instrumentIds ?? [];
+			const added = instrumentIds.filter((id) => !old.includes(id));
+			const dropped = old.filter((id) => !instrumentIds.includes(id));
+			return {
+				instrumentIds,
+				entrants: new Set(added),
+				reselected,
+				event: {
+					type: "universe-reselected",
+					data: {
+						monthStart,
+						universe: instrumentIds,
+						added,
+						dropped,
+						unavailable: [...unavailable],
+					},
+				},
+			};
+		} catch (error) {
+			return {
+				...unchanged,
+				instrumentIds: previous && unchanged.instrumentIds,
+				event: { type: "reselection-failed", data: { monthStart, error: String(error) } },
+			};
+		}
+	}
+
+	/** Marks a candle as decided without any order, because there is no universe to decide on. */
+	#saveIdleCycle(cycle: Pick<CycleRecord, "id" | "candleOpenTime" | "createdAt">): void {
+		const { store } = this.#deps;
+		const dust = store.getLatestCycle()?.dust ?? [];
+		store.saveCycle({ cycle: { ...cycle, kind: "rebalance", targets: {}, dust }, orders: [] });
+	}
+
+	#withoutDelisted(instrumentIds: ReadonlyArray<string>): Array<string> {
+		const delisted = new Set(this.#deps.store.getDelisted());
+		return instrumentIds.filter((id) => !delisted.has(id));
 	}
 
 	/** Null when there is no state, or when another strategy, version or configuration wrote it. */
@@ -357,13 +495,15 @@ export class AccountEngine {
 	async #planCycle(
 		cycleToPlan: Omit<CycleRecord, "dust">,
 		planning: CyclePlanning,
-		strategyState: StrategyStateRecord | undefined,
+		saved: Pick<CycleSave, "strategyState" | "universe">,
 	): Promise<void> {
 		const { config, store, clock } = this.#deps;
-		const { longModelCounts, ...limits } = planning;
-		const view = await this.#loadView();
+		const { longModelCounts, universe, entrants, ...limits } = planning;
+		const view = await this.#loadView(universe);
 		const targets = new Map(Object.entries(cycleToPlan.targets));
-		const executedCounts = store.getExecutedCounts();
+		const executedCounts: ExecutedCounts = Object.fromEntries(
+			Object.entries(store.getExecutedCounts()).filter(([id]) => !entrants.has(id)),
+		);
 		const uncertain = new Set(
 			store.getOrdersByStatus(UNRESOLVED_STATUSES).map((order) => order.instrumentId),
 		);
@@ -422,7 +562,7 @@ export class AccountEngine {
 		store.saveCycle({
 			cycle,
 			orders: [...superseded, ...orders],
-			strategyState,
+			...saved,
 			executedCounts:
 				longModelCounts &&
 				countsAfterPlanning({ longModelCounts, executedCounts, isOnTarget, uncertain }),
@@ -509,10 +649,10 @@ export class AccountEngine {
 	}
 
 	/** Reads the account from the exchange, and records its equity and the newest prices. */
-	async #loadView(): Promise<AccountView> {
-		const { config, strategy, marketData, exchange, store, clock } = this.#deps;
+	async #loadView(universe: ReadonlyArray<string> = this.getUniverse()): Promise<AccountView> {
+		const { config, marketData, exchange, store, clock } = this.#deps;
 		const snapshot = await exchange.getSnapshot();
-		const instrumentIds = [...new Set([...strategy.universe, ...snapshot.positions.keys()])];
+		const instrumentIds = [...new Set([...universe, ...snapshot.positions.keys()])];
 		const [instruments, allQuotes] = await Promise.all([
 			marketData.getInstruments(instrumentIds),
 			marketData.getQuotes(instrumentIds),
@@ -606,6 +746,12 @@ export class AccountEngine {
 			averagePrice: order.averagePrice,
 			fee: order.fee,
 		});
+	}
+
+	#recordEvent(event: Pick<AccountEvent, "type" | "data"> | undefined): void {
+		if (event) {
+			this.#record(event.type, event.data);
+		}
 	}
 
 	#record(type: string, data: Record<string, JsonValue>): void {

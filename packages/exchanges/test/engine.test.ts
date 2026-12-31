@@ -872,7 +872,7 @@ describe("a missing newest candle", () => {
 
 	it("still decides when exactly half of the universe is missing", async () => {
 		const { engine, marketData, store, clock } = setUp({
-			universe: ["BTC-USDT", "ETH-USDT"],
+			universe: { kind: "fixed", instrumentIds: ["BTC-USDT", "ETH-USDT"] },
 			decide: () => ({ targets: new Map([["ETH-USDT", 0.1]]), state: null }),
 		});
 		marketData.withoutCandle = ["BTC-USDT"];
@@ -1006,7 +1006,7 @@ function setUpCounts(otherInstruments: Array<string> = []) {
 	const model = { count: 0, weightPerModel: 0.01 };
 	const setup = setUp(
 		{
-			universe: [COIN, ...otherInstruments],
+			universe: { kind: "fixed", instrumentIds: [COIN, ...otherInstruments] },
 			decide: () => ({
 				targets: new Map(model.count === 0 ? [] : [[COIN, model.count * model.weightPerModel]]),
 				longModelCounts: new Map([[COIN, model.count]]),

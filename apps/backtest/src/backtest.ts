@@ -23,7 +23,7 @@ import {
 } from "@crypto-bot-edge/exchanges";
 import { z } from "zod";
 import type { Dataset } from "./dataset.ts";
-import { toRecordedInstruments } from "./dataset.ts";
+import { listCandidates, toRecordedInstruments } from "./dataset.ts";
 
 export interface BacktestOptions {
 	config: TradingAccountConfig;
@@ -99,8 +99,9 @@ export interface Simulation {
 
 /**
  * Runs the same engine as the bot against a simulated clock. Each day it decides and fills at
- * 00:35 UTC, and only values the account at 23:59 UTC. Before a decision, the exchange settles
- * positions in instruments that have been without a candle for too long to return. Refuses real data: no run on it may
+ * 00:35 UTC, and only values the account at 23:59 UTC. Before a decision, instruments that have
+ * been without a candle for too long to return leave the universe, and the exchange settles
+ * positions in them. Refuses real data: no run on it may
  * happen before the registered criteria can be checked.
  */
 export async function simulate(
@@ -134,6 +135,9 @@ export async function simulate(
 		exchange,
 		store,
 		clock,
+		universeSource: {
+			getCandidates: async (monthStart) => listCandidates(dataset.instruments, monthStart),
+		},
 		enforceDrawdownLimit: false,
 	});
 
@@ -146,21 +150,25 @@ export async function simulate(
 			exposure: equity.minus(cash).div(equity).toNumber(),
 		});
 	};
+	const activeInstruments = async () => {
+		const { positions } = await exchange.getSnapshot();
+		return [...new Set([...engine.getUniverse(), ...positions.keys()])];
+	};
 	const settlements: Array<OrderReport> = [];
 	const settleDelisted = async () => {
-		const { positions } = await exchange.getSnapshot();
-		for (const id of [...positions.keys()].filter((held) => marketData.isDelisted(held))) {
+		for (const id of (await activeInstruments()).filter((active) =>
+			marketData.isDelisted(active),
+		)) {
 			const report = await exchange.settleDelisted(id, `settlement:${id}:${utcDay(now)}`);
 			if (report) {
 				settlements.push(report);
 			}
+			engine.markDelisted(id);
 		}
 	};
 	let haltedDays = 0;
 	const countHalted = async () => {
-		const { positions } = await exchange.getSnapshot();
-		const ids = new Set([...strategy.universe, ...positions.keys()]);
-		haltedDays += [...ids].filter((id) => marketData.isHalted(id)).length;
+		haltedDays += (await activeInstruments()).filter((id) => marketData.isHalted(id)).length;
 	};
 	for (let day = from; day < to; day += DAY_MS) {
 		now = day + FILL_OFFSET_MS;
@@ -204,9 +212,13 @@ const buyAndHoldStateSchema = z.record(
 
 /**
  * Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing.
- * The part of an instrument without a candle stays reserved for it.
+ * The part of an instrument without a candle, or of a delisted one, stays reserved for it.
  */
 function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
+	if (universe.kind !== "fixed") {
+		throw new Error("Buy and hold needs a fixed universe");
+	}
+	const { instrumentIds } = universe;
 	return {
 		id: "buy-and-hold",
 		version: "1",
@@ -214,7 +226,7 @@ function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
 		interval,
 		universe,
 		history: { withState: 1, withoutState: 1 },
-		decide: ({ universe: instrumentIds, candles, state }) => {
+		decide: ({ candles, state }) => {
 			const previous = buyAndHoldStateSchema.parse(state ?? {});
 			const holdings = instrumentIds.map((id) => {
 				const close = candles.get(id)?.at(-1)?.close ?? previous[id]?.close ?? null;

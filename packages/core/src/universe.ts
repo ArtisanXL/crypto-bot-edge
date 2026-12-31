@@ -33,6 +33,37 @@ export interface UniverseRule {
 	exclusions: ExclusionList;
 }
 
+/** How a strategy chooses the instruments that it may hold. */
+export type UniverseDeclaration =
+	| { readonly kind: "fixed"; readonly instrumentIds: ReadonlyArray<string> }
+	/** Reselected by the rule in the first decision on a candle that closes in a new UTC month. */
+	| { readonly kind: "monthly"; readonly rule: UniverseRule };
+
+export interface CandidateList {
+	candidates: ReadonlyArray<UniverseCandidate>;
+	/** Ids of listed instruments that the exchange definitely calls unknown or suspended. */
+	unavailable: ReadonlyArray<string>;
+}
+
+/** Lists the instruments that a reselection may choose from. */
+export interface UniverseSource {
+	/**
+	 * Returns every candidate with its volumes of the days before `monthStart`, UTC epoch ms.
+	 * Throws when timeouts, rate limits or server errors outlast its bounded retries.
+	 */
+	getCandidates(monthStart: number): Promise<CandidateList>;
+}
+
+/** The result of the last successful reselection. */
+export interface UniverseRecord {
+	/** Start of the UTC month that it was selected for, epoch ms. */
+	monthStart: number;
+	/** From the highest to the lowest median quote volume. */
+	instrumentIds: Array<string>;
+	/** Size of the list that it was selected from, unavailable instruments included. */
+	candidateCount: number;
+}
+
 export const TREND_BASKET_UNIVERSE_RULE: UniverseRule = {
 	size: 12,
 	quoteAsset: "USDT",
@@ -135,4 +166,49 @@ export function selectUniverse(
 		rejected.set(id, "ranked-too-low");
 	}
 	return { universe: ranked.slice(0, rule.size).map(({ id }) => id), rejected };
+}
+
+function assertPlausibleSize(name: string, size: number, previousSize: number): void {
+	if (size === 0 || size < previousSize / 2) {
+		throw new Error(`The ${name} has ${size} instruments after ${previousSize} before`);
+	}
+}
+
+export interface ReselectionInput {
+	source: UniverseSource;
+	rule: UniverseRule;
+	/** 00:00 UTC on the first day of a month, epoch ms. */
+	monthStart: number;
+	previous: UniverseRecord | null;
+	/** Instruments that must not be selected, although the source may still list them. */
+	delisted: ReadonlySet<string>;
+}
+
+/**
+ * Selects the universe of a month. Throws when the source fails, or when the candidate list or
+ * the resulting universe is empty or less than half its previous size, because that is more
+ * likely a bad response than a real change.
+ */
+export async function reselectUniverse(
+	input: ReselectionInput,
+): Promise<{ universe: UniverseRecord; unavailable: ReadonlyArray<string> }> {
+	const { source, rule, monthStart, previous, delisted } = input;
+	const { candidates, unavailable } = await source.getCandidates(monthStart);
+	const listed = new Set([...candidates.map((item) => item.instrumentId), ...unavailable]);
+	assertPlausibleSize("candidate list", listed.size, previous?.candidateCount ?? 0);
+	const excluded = new Set([...unavailable, ...delisted]);
+	const { universe } = selectUniverse(
+		candidates.filter((item) => !excluded.has(item.instrumentId)),
+		monthStart,
+		rule,
+	);
+	assertPlausibleSize(
+		"selected universe",
+		universe.length,
+		Math.min(previous?.instrumentIds.length ?? 0, rule.size),
+	);
+	return {
+		universe: { monthStart, instrumentIds: [...universe], candidateCount: listed.size },
+		unavailable,
+	};
 }

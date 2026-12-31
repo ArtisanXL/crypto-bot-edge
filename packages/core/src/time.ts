@@ -27,6 +27,12 @@ export function lastClosedOpenTime(now: number, interval: CandleInterval): numbe
 	return Math.floor(now / length) * length - length;
 }
 
+/** Start of the UTC month that contains `time`. Both are epoch ms. */
+export function utcMonthStart(time: number): number {
+	const date = new Date(time);
+	return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1);
+}
+
 /** UTC calendar day as `YYYY-MM-DD`. */
 export function utcDay(now: number): string {
 	return new Date(now).toISOString().slice(0, 10);
