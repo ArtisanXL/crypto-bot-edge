@@ -78,6 +78,7 @@ it("loads data written by the first release and reads what it lacks as empty", a
 		expect(store.getRiskDay()).toEqual(riskDay);
 		expect(store.getLastPrices()).toEqual({});
 		expect(store.getStrategyState()).toEqual({ closes: [1, 2] });
+		expect(store.getExecutedCounts()).toEqual({});
 		expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
 	});
 });

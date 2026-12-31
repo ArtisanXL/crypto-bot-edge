@@ -30,6 +30,18 @@ _Avoid_: Signal, indicator
 The weights, as fractions of equity, that a strategy wants to hold. Whatever is not listed is held as cash.
 _Avoid_: Signal, allocation
 
+**Executed count**:
+The number of long trend models that an instrument was last traded to. It is stored, starts at 0 for an instrument that enters the universe, and is unknown while an unresolved order makes the position uncertain.
+_Avoid_: Filled count, position count
+
+**Pending change**:
+A difference between the current number of long trend models and the executed count. It trades to the current target in every cycle until an order fills completely or the position is already on target.
+_Avoid_: Unresolved order, open signal
+
+**Drift band**:
+The largest gap between a position and its target, as a fraction of the target, that is left alone while no change is pending.
+_Avoid_: Threshold, tolerance
+
 **Closed candle**:
 A candle whose full interval has passed in UTC. It is the only price history a strategy may see.
 _Avoid_: Bar, current candle

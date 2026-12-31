@@ -3,6 +3,7 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
+	ExecutedCounts,
 	JsonValue,
 	KillSwitchState,
 	LastPrices,
@@ -78,6 +79,10 @@ export class SqlAccountStore implements AccountStore {
 		return this.#storage.kv.get<JsonValue>("strategy-state") ?? null;
 	}
 
+	getExecutedCounts(): ExecutedCounts {
+		return this.#storage.kv.get<ExecutedCounts>("executed-counts") ?? {};
+	}
+
 	hasCycle(id: string): boolean {
 		return this.#storage.sql.exec("SELECT 1 FROM cycles WHERE id = ?", id).toArray().length > 0;
 	}
@@ -89,7 +94,7 @@ export class SqlAccountStore implements AccountStore {
 		return row ? parseBody<CycleRecord>(row) : null;
 	}
 
-	saveCycle({ cycle, orders, strategyState }: CycleSave): void {
+	saveCycle({ cycle, orders, strategyState, executedCounts }: CycleSave): void {
 		this.#storage.transactionSync(() => {
 			this.#storage.sql.exec(
 				"INSERT INTO cycles (id, body) VALUES (?, ?)",
@@ -101,6 +106,9 @@ export class SqlAccountStore implements AccountStore {
 			}
 			if (strategyState !== undefined) {
 				this.#storage.kv.put("strategy-state", strategyState);
+			}
+			if (executedCounts !== undefined) {
+				this.#storage.kv.put("executed-counts", executedCounts);
 			}
 		});
 	}
@@ -122,14 +130,19 @@ export class SqlAccountStore implements AccountStore {
 			.map((row) => parseBody<OrderRecord>(row));
 	}
 
-	saveOrder(order: OrderRecord): void {
-		this.#storage.sql.exec(
-			`INSERT INTO orders (client_order_id, status, body) VALUES (?, ?, ?)
-			ON CONFLICT (client_order_id) DO UPDATE SET status = excluded.status, body = excluded.body`,
-			order.clientOrderId,
-			order.status,
-			JSON.stringify(order),
-		);
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.sql.exec(
+				`INSERT INTO orders (client_order_id, status, body) VALUES (?, ?, ?)
+				ON CONFLICT (client_order_id) DO UPDATE SET status = excluded.status, body = excluded.body`,
+				order.clientOrderId,
+				order.status,
+				JSON.stringify(order),
+			);
+			if (executedCounts !== undefined) {
+				this.#storage.kv.put("executed-counts", executedCounts);
+			}
+		});
 	}
 
 	appendEvent(event: AccountEvent): void {
