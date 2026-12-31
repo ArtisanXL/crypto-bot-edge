@@ -35,6 +35,8 @@ export const tradingAccountConfigSchema = z.strictObject({
 	execution: z.strictObject({
 		cashBuffer: decimalBetween(0, 0.5).prefault("0.01"),
 		minTradeWeight: decimalBetween(0, 0.5).prefault("0.01"),
+		/** Largest drift from the target, as a fraction of the target, that is not traded. */
+		driftBand: decimalBetween(0, 0.5).prefault("0"),
 		/** How long planned orders of a rebalance may wait for submission. */
 		planTtlMs: z.int().positive().default(3_600_000),
 		/** How long a decision waits for missing candles, counted from the close of the candle. */

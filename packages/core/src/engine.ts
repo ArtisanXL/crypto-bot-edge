@@ -7,10 +7,16 @@ import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
 import { evaluateOrder, markRiskDay } from "./risk.ts";
-import type { AccountStore, CycleRecord, LastPrices, OrderRecord } from "./store.ts";
+import type {
+	AccountStore,
+	CycleRecord,
+	ExecutedCounts,
+	LastPrices,
+	OrderRecord,
+} from "./store.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
-import { assertValidTargets } from "./strategy.ts";
+import { assertValidLongModelCounts, assertValidTargets } from "./strategy.ts";
 import type { Clock } from "./time.ts";
 import { intervalMs, lastClosedOpenTime, utcDay } from "./time.ts";
 
@@ -21,6 +27,14 @@ export interface EngineDependencies {
 	exchange: Exchange;
 	store: AccountStore;
 	clock: Clock;
+}
+
+interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
+	/**
+	 * An instrument that is left out has 0. Undefined for a rebalance of a strategy without trend
+	 * models; a flatten always sets every count to 0.
+	 */
+	longModelCounts: ReadonlyMap<string, number> | undefined;
 }
 
 interface AccountView {
@@ -60,6 +74,37 @@ function assertCompleteCandles(
 	if (!isComplete) {
 		throw new Error(`Incomplete candles for ${instrumentId}`);
 	}
+}
+
+function findPendingChanges(
+	longModelCounts: ReadonlyMap<string, number>,
+	executedCounts: ExecutedCounts,
+): Set<string> {
+	const executed = new Map(Object.entries(executedCounts));
+	return new Set(
+		[...longModelCounts.keys(), ...executed.keys()].filter(
+			(id) => (executed.has(id) ? executed.get(id) : 0) !== (longModelCounts.get(id) ?? 0),
+		),
+	);
+}
+
+/**
+ * The executed counts once a cycle is planned, before any of its orders. An instrument with an
+ * unresolved order becomes unknown, because its position may still change after planning.
+ */
+function countsAfterPlanning(input: {
+	longModelCounts: ReadonlyMap<string, number>;
+	executedCounts: ExecutedCounts;
+	isOnTarget: (instrumentId: string) => boolean;
+	uncertain: ReadonlySet<string>;
+}): ExecutedCounts {
+	const { longModelCounts, executedCounts, isOnTarget, uncertain } = input;
+	const reached = [...longModelCounts.keys(), ...Object.keys(executedCounts)].filter(isOnTarget);
+	return {
+		...executedCounts,
+		...Object.fromEntries(reached.map((id) => [id, longModelCounts.get(id) ?? 0])),
+		...Object.fromEntries([...uncertain].map((id) => [id, null])),
+	};
 }
 
 /**
@@ -121,7 +166,12 @@ export class AccountEngine {
 		const createdAt = clock.now();
 		await this.#planCycle(
 			{ id: `flatten:${createdAt}`, kind: "flatten", candleOpenTime: null, targets: {}, createdAt },
-			{ minTradeWeight: new Decimal(0), frozen: new Set() },
+			{
+				minTradeWeight: new Decimal(0),
+				driftBand: new Decimal(0),
+				frozen: new Set(),
+				longModelCounts: new Map(),
+			},
 			undefined,
 		);
 		await this.#executePlannedOrders();
@@ -171,6 +221,10 @@ export class AccountEngine {
 		});
 		const targets = new Map([...decision.targets].filter(([id]) => !frozen.has(id)));
 		assertValidTargets(strategy, targets);
+		const { longModelCounts } = decision;
+		if (longModelCounts) {
+			assertValidLongModelCounts(strategy, longModelCounts, targets);
+		}
 		await this.#planCycle(
 			{
 				id,
@@ -179,7 +233,12 @@ export class AccountEngine {
 				targets: Object.fromEntries(targets),
 				createdAt,
 			},
-			{ minTradeWeight: config.execution.minTradeWeight, frozen },
+			{
+				minTradeWeight: config.execution.minTradeWeight,
+				driftBand: config.execution.driftBand,
+				frozen,
+				longModelCounts,
+			},
 			decision.state,
 		);
 		await this.#executePlannedOrders();
@@ -187,19 +246,29 @@ export class AccountEngine {
 
 	async #planCycle(
 		cycle: CycleRecord,
-		planning: Pick<PlanInput, "minTradeWeight" | "frozen">,
+		planning: CyclePlanning,
 		strategyState: JsonValue | undefined,
 	): Promise<void> {
 		const { config, store } = this.#deps;
+		const { longModelCounts, ...limits } = planning;
 		const view = await this.#loadView();
-		const trades = planTrades({
-			targets: new Map(Object.entries(cycle.targets)),
+		const targets = new Map(Object.entries(cycle.targets));
+		const executedCounts = store.getExecutedCounts();
+		const uncertain = new Set(
+			store.getOrdersByStatus(UNRESOLVED_STATUSES).map((order) => order.instrumentId),
+		);
+		const plan = planTrades({
+			targets,
 			snapshot: view.snapshot,
 			instruments: view.instruments,
 			prices: view.lastPrices,
 			cashBuffer: config.execution.cashBuffer,
-			...planning,
-		}).filter((trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId));
+			pending: longModelCounts ? findPendingChanges(longModelCounts, executedCounts) : new Set(),
+			...limits,
+		});
+		const trades = plan.trades.filter(
+			(trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId),
+		);
 		const orders = await Promise.all(
 			trades.map(async (trade): Promise<OrderRecord> => ({
 				clientOrderId: await createClientOrderId([
@@ -218,6 +287,11 @@ export class AccountEngine {
 				filledQuantity: "0",
 				averagePrice: null,
 				fee: "0",
+				...(longModelCounts &&
+					trade.reachesTarget &&
+					!uncertain.has(trade.instrumentId) && {
+						executedCount: longModelCounts.get(trade.instrumentId) ?? 0,
+					}),
 				createdAt: cycle.createdAt,
 				updatedAt: cycle.createdAt,
 			})),
@@ -225,7 +299,17 @@ export class AccountEngine {
 		const superseded = store
 			.getOrdersByStatus(["planned"])
 			.map((order) => this.#withChanges(order, { status: "expired", reason: "superseded" }));
-		store.saveCycle({ cycle, orders: [...superseded, ...orders], strategyState });
+		const isOnTarget = (id: string) =>
+			plan.onTarget.has(id) ||
+			(!planning.frozen.has(id) && !targets.has(id) && !view.snapshot.positions.has(id));
+		store.saveCycle({
+			cycle,
+			orders: [...superseded, ...orders],
+			strategyState,
+			executedCounts:
+				longModelCounts &&
+				countsAfterPlanning({ longModelCounts, executedCounts, isOnTarget, uncertain }),
+		});
 		for (const order of superseded) {
 			this.#recordOrderUpdate(order);
 		}
@@ -365,9 +449,23 @@ export class AccountEngine {
 
 	#updateOrder(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {
 		const updated = this.#withChanges(order, changes);
-		this.#deps.store.saveOrder(updated);
+		this.#deps.store.saveOrder(updated, this.#countsAfterFill(updated));
 		this.#recordOrderUpdate(updated);
 		return updated;
+	}
+
+	/** An order of an earlier cycle must not replace a count set by a later cycle. */
+	#countsAfterFill(order: OrderRecord): ExecutedCounts | undefined {
+		const { store } = this.#deps;
+		if (
+			order.executedCount === undefined ||
+			order.status !== "filled" ||
+			new Decimal(order.filledQuantity).lt(order.quantity) ||
+			order.cycleId !== store.getLatestCycle()?.id
+		) {
+			return undefined;
+		}
+		return { ...store.getExecutedCounts(), [order.instrumentId]: order.executedCount };
 	}
 
 	#withChanges(order: OrderRecord, changes: Partial<OrderRecord>): OrderRecord {

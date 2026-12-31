@@ -7,6 +7,14 @@ export interface PlannedTrade {
 	side: OrderSide;
 	quantity: Decimal;
 	reduceOnly: boolean;
+	/** True when a complete fill leaves the position within one lot of its target. */
+	reachesTarget: boolean;
+}
+
+export interface TradePlan {
+	trades: Array<PlannedTrade>;
+	/** Instruments whose position is already within one lot of the target. */
+	onTarget: ReadonlySet<string>;
 }
 
 export interface PlanInput {
@@ -21,13 +29,20 @@ export interface PlanInput {
 	cashBuffer: Decimal;
 	/** Changes smaller than this fraction of equity are skipped, except full closes. */
 	minTradeWeight: Decimal;
+	/**
+	 * Largest gap between position and target that is left alone, as a fraction of the target.
+	 * Pending changes and full closes ignore it.
+	 */
+	driftBand: Decimal;
+	/** Instruments with a change that has not been traded completely yet. */
+	pending: ReadonlySet<string>;
 }
 
 /**
  * Plans the trades that move actual positions to the target portfolio.
  * Reducing trades come first. A reversal becomes a full close plus a separate opening trade.
  */
-export function planTrades(input: PlanInput): Array<PlannedTrade> {
+export function planTrades(input: PlanInput): TradePlan {
 	const { targets, snapshot, instruments, prices, frozen } = input;
 	const sizingEquity = Decimal.max(ZERO, snapshot.equity).times(
 		new Decimal(1).minus(input.cashBuffer),
@@ -35,6 +50,7 @@ export function planTrades(input: PlanInput): Array<PlannedTrade> {
 	const minTradeValue = Decimal.max(ZERO, snapshot.equity).times(input.minTradeWeight);
 	const reducing: Array<PlannedTrade> = [];
 	const opening: Array<PlannedTrade> = [];
+	const onTarget = new Set<string>();
 
 	const instrumentIds = [...new Set([...targets.keys(), ...snapshot.positions.keys()])]
 		.filter((id) => !frozen.has(id))
@@ -51,6 +67,12 @@ export function planTrades(input: PlanInput): Array<PlannedTrade> {
 		}
 		const position = snapshot.positions.get(instrumentId) ?? ZERO;
 		const target = price ? sizingEquity.times(weight).div(price) : ZERO;
+		const gap = target.minus(position).abs();
+		if (gap.lt(instrument.lotSize)) {
+			onTarget.add(instrumentId);
+			continue;
+		}
+		const crossesZero = position.times(target).lt(0);
 
 		const add = (
 			list: Array<PlannedTrade>,
@@ -66,18 +88,25 @@ export function planTrades(input: PlanInput): Array<PlannedTrade> {
 			if (!isClose && value?.lt(minTradeValue)) {
 				return;
 			}
-			list.push({ instrumentId, side: delta.gt(0) ? "buy" : "sell", quantity, reduceOnly });
+			list.push({
+				instrumentId,
+				side: delta.gt(0) ? "buy" : "sell",
+				quantity,
+				reduceOnly,
+				reachesTarget: !crossesZero,
+			});
 		};
 
-		const crossesZero = position.times(target).lt(0);
 		if (target.isZero() || crossesZero) {
 			add(reducing, position.neg(), true, true);
 			add(opening, target, false, false);
+		} else if (!input.pending.has(instrumentId) && gap.lte(target.abs().times(input.driftBand))) {
+			continue;
 		} else if (target.abs().lt(position.abs())) {
 			add(reducing, target.minus(position), true, false);
 		} else {
 			add(opening, target.minus(position), false, false);
 		}
 	}
-	return [...reducing, ...opening];
+	return { trades: [...reducing, ...opening], onTarget };
 }

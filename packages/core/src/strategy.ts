@@ -29,6 +29,11 @@ export interface StrategyDecision {
 	 * Instruments that are left out have a target of zero.
 	 */
 	targets: ReadonlyMap<string, number>;
+	/**
+	 * Number of long trend models by instrument id, 0 when left out. A change in it
+	 * ignores the drift band, but not the smallest trade weight. Leave undefined for a strategy without models.
+	 */
+	longModelCounts?: ReadonlyMap<string, number>;
 	state: JsonValue;
 }
 
@@ -52,6 +57,26 @@ export function assertValidTargets(strategy: Strategy, targets: ReadonlyMap<stri
 		}
 		if (!Number.isFinite(weight)) {
 			throw new TypeError(`Strategy ${strategy.id} returned an invalid weight for ${instrumentId}`);
+		}
+	}
+}
+
+/** Throws when a count cannot be stored, or when an instrument has a target but no count. */
+export function assertValidLongModelCounts(
+	strategy: Strategy,
+	counts: ReadonlyMap<string, number>,
+	targets: ReadonlyMap<string, number>,
+): void {
+	for (const [instrumentId, count] of counts) {
+		if (!strategy.universe.includes(instrumentId) || !Number.isSafeInteger(count) || count < 0) {
+			throw new Error(
+				`Strategy ${strategy.id} returned an invalid long-model count for ${instrumentId}`,
+			);
+		}
+	}
+	for (const [instrumentId, weight] of targets) {
+		if (weight !== 0 && !counts.has(instrumentId)) {
+			throw new Error(`Strategy ${strategy.id} returned no long-model count for ${instrumentId}`);
 		}
 	}
 }

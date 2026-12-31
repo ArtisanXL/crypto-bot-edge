@@ -55,6 +55,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getRiskDay()).toBeNull();
 				expect(store.getLastPrices()).toEqual({});
 				expect(store.getStrategyState()).toBeNull();
+				expect(store.getExecutedCounts()).toEqual({});
 				expect(store.hasCycle("first")).toBe(false);
 				expect(store.getLatestCycle()).toBeNull();
 				expect(store.getOrdersByStatus(["planned"])).toEqual([]);
@@ -142,6 +143,49 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			});
 		});
 
+		it("replaces executed counts with a cycle or an order, and keeps them otherwise", async () => {
+			const { access } = await open();
+			await access((store) => {
+				store.saveCycle({
+					cycle: createCycle("first"),
+					orders: [createOrder("a", { executedCount: 5 })],
+					executedCounts: { "BTC-USDT": 6, "ETH-USDT": null },
+				});
+				store.saveCycle({ cycle: createCycle("second"), orders: [] });
+				store.saveOrder(createOrder("a", { status: "open", executedCount: 5 }));
+			});
+			await access((store) => {
+				expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 6, "ETH-USDT": null });
+				store.saveOrder(createOrder("a", { status: "filled" }), { "BTC-USDT": 5 });
+			});
+			await access((store) => {
+				expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 5 });
+				expect(store.getRecentOrders(1)).toEqual([createOrder("a", { status: "filled" })]);
+			});
+		});
+
+		it("saves neither the order nor the executed counts when one of them fails", async () => {
+			const { access } = await open();
+			await access((store) => {
+				store.saveCycle({
+					cycle: createCycle("first"),
+					orders: [createOrder("a")],
+					executedCounts: { "BTC-USDT": 6 },
+				});
+			});
+			await access((store) => {
+				const invalid = { "BTC-USDT": 5 };
+				Object.assign(invalid, { "ETH-USDT": () => null });
+				expect(() => {
+					store.saveOrder(createOrder("a", { status: "filled" }), invalid);
+				}).toThrow();
+			});
+			await access((store) => {
+				expect(store.getOrdersByStatus(["planned"])).toEqual([createOrder("a")]);
+				expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 6 });
+			});
+		});
+
 		it("updates orders in place and lists them by age and status", async () => {
 			const { access } = await open();
 			const filled = createOrder("a", { status: "filled", filledQuantity: "0.015", fee: "1.5" });
@@ -171,12 +215,18 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			const cycle = createCycle("first");
 			const order = createOrder("a");
 			await access((store) => {
-				store.saveCycle({ cycle, orders: [order], strategyState: "kept" });
+				store.saveCycle({
+					cycle,
+					orders: [order],
+					strategyState: "kept",
+					executedCounts: { A: 1 },
+				});
 			});
 			await access((store) => {
 				const save: CycleSave = {
 					cycle: { ...createCycle(id), targets: {} },
 					orders: [createOrder("a", { status: "expired" }), createOrder("b")],
+					executedCounts: { A: 2 },
 				};
 				expect(() => {
 					store.saveCycle(Object.assign(save, { strategyState }));
@@ -187,6 +237,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getLatestCycle()).toEqual(cycle);
 				expect(store.getRecentOrders(10)).toEqual([order]);
 				expect(store.getStrategyState()).toBe("kept");
+				expect(store.getExecutedCounts()).toEqual({ A: 1 });
 			});
 		});
 
@@ -195,18 +246,22 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			await access((store) => {
 				const saved = { cycle: createCycle("first"), orders: [createOrder("a")] };
 				const savedState = [1];
-				store.saveCycle({ ...saved, strategyState: savedState });
+				const savedCounts = { A: 1 };
+				store.saveCycle({ ...saved, strategyState: savedState, executedCounts: savedCounts });
+				savedCounts.A = 2;
 				saved.cycle.targets["BTC-USDT"] = 1;
 				Object.assign(saved.orders[0] ?? {}, { status: "filled" });
 				savedState.push(2);
 				Object.assign(store.getLatestCycle()?.targets ?? {}, { "BTC-USDT": 1 });
 				Object.assign(store.getRecentOrders(1)[0] ?? {}, { status: "filled" });
 				Object.assign(store.getStrategyState() ?? {}, { 0: 9 });
+				Object.assign(store.getExecutedCounts(), { A: 3 });
 			});
 			await access((store) => {
 				expect(store.getLatestCycle()).toEqual(createCycle("first"));
 				expect(store.getOrdersByStatus(["planned"])).toEqual([createOrder("a")]);
 				expect(store.getStrategyState()).toEqual([1]);
+				expect(store.getExecutedCounts()).toEqual({ A: 1 });
 			});
 		});
 	});

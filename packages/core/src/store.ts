@@ -34,6 +34,11 @@ export interface OrderRecord {
 	filledQuantity: string;
 	averagePrice: string | null;
 	fee: string;
+	/**
+	 * Long-model count that the instrument reaches when this order fills completely. Absent in a
+	 * rebalance of a strategy without counts, or when this order alone does not reach the target.
+	 */
+	executedCount?: number;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -69,6 +74,12 @@ export interface LastPrice {
 /** Last prices by instrument id. */
 export type LastPrices = Record<string, LastPrice>;
 
+/**
+ * Long-model count last traded to, by instrument id. Absent means 0. Null means unknown, so
+ * the next cycle trades to its target whatever the count is.
+ */
+export type ExecutedCounts = Record<string, number | null>;
+
 /** Everything that one cycle changes, saved as a unit. */
 export interface CycleSave {
 	cycle: CycleRecord;
@@ -76,6 +87,8 @@ export interface CycleSave {
 	orders: ReadonlyArray<OrderRecord>;
 	/** Leave undefined to keep the stored state. */
 	strategyState?: JsonValue | undefined;
+	/** Replaces all executed counts. Leave undefined to keep them. */
+	executedCounts?: ExecutedCounts | undefined;
 }
 
 /**
@@ -91,6 +104,7 @@ export interface AccountStore {
 	/** Replaces all last prices. */
 	setLastPrices(prices: LastPrices): void;
 	getStrategyState(): JsonValue;
+	getExecutedCounts(): ExecutedCounts;
 	hasCycle(id: string): boolean;
 	getLatestCycle(): CycleRecord | null;
 	/** Saves everything or, when it throws, nothing. Throws when the cycle already exists. */
@@ -99,7 +113,11 @@ export interface AccountStore {
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord>;
 	/** Newest first. */
 	getRecentOrders(limit: number): Array<OrderRecord>;
-	saveOrder(order: OrderRecord): void;
+	/**
+	 * Saves everything or, when it throws, nothing. `executedCounts` replaces all executed
+	 * counts; leave it undefined to keep them.
+	 */
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void;
 	appendEvent(event: AccountEvent): void;
 }
 
@@ -114,6 +132,7 @@ export class MemoryAccountStore implements AccountStore {
 	#riskDay: RiskDay | null = null;
 	#lastPrices: LastPrices = {};
 	#strategyState: JsonValue = null;
+	#executedCounts: ExecutedCounts = {};
 
 	getKillSwitch(): KillSwitchState {
 		return structuredClone(this.#killSwitch);
@@ -143,6 +162,10 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone(this.#strategyState);
 	}
 
+	getExecutedCounts(): ExecutedCounts {
+		return structuredClone(this.#executedCounts);
+	}
+
 	hasCycle(id: string): boolean {
 		return this.cycles.has(id);
 	}
@@ -152,7 +175,7 @@ export class MemoryAccountStore implements AccountStore {
 	}
 
 	saveCycle(save: CycleSave): void {
-		const { cycle, orders, strategyState } = structuredClone(save);
+		const { cycle, orders, strategyState, executedCounts } = structuredClone(save);
 		if (this.cycles.has(cycle.id)) {
 			throw new Error(`Cycle ${cycle.id} already exists`);
 		}
@@ -163,6 +186,7 @@ export class MemoryAccountStore implements AccountStore {
 		if (strategyState !== undefined) {
 			this.#strategyState = strategyState;
 		}
+		this.#executedCounts = executedCounts ?? this.#executedCounts;
 	}
 
 	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord> {
@@ -175,8 +199,10 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone([...this.orders.values()].toReversed().slice(0, limit));
 	}
 
-	saveOrder(order: OrderRecord): void {
-		this.orders.set(order.clientOrderId, structuredClone(order));
+	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void {
+		const saved = structuredClone({ order, executedCounts });
+		this.orders.set(order.clientOrderId, saved.order);
+		this.#executedCounts = saved.executedCounts ?? this.#executedCounts;
 	}
 
 	appendEvent(event: AccountEvent): void {

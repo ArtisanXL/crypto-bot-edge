@@ -10,7 +10,13 @@ const instrument: Instrument = {
 	minNotional: new Decimal(5),
 };
 
-function plan(target: number, position: string, overrides: { minTradeWeight?: string } = {}) {
+interface PlanOverrides {
+	minTradeWeight?: string;
+	driftBand?: string;
+	pending?: boolean;
+}
+
+function createPlan(target: number, position: string, overrides: PlanOverrides = {}) {
 	return planTrades({
 		targets: new Map([["BTC", target]]),
 		snapshot: {
@@ -23,7 +29,19 @@ function plan(target: number, position: string, overrides: { minTradeWeight?: st
 		frozen: new Set(),
 		cashBuffer: new Decimal(0),
 		minTradeWeight: new Decimal(overrides.minTradeWeight ?? 0),
-	}).map((trade) => `${trade.side} ${trade.quantity}${trade.reduceOnly ? " reduce" : ""}`);
+		driftBand: new Decimal(overrides.driftBand ?? 0),
+		pending: new Set(overrides.pending ? ["BTC"] : []),
+	});
+}
+
+function plan(target: number, position: string, overrides: PlanOverrides = {}) {
+	return createPlan(target, position, overrides).trades.map(
+		(trade) => `${trade.side} ${trade.quantity}${trade.reduceOnly ? " reduce" : ""}`,
+	);
+}
+
+function reachesTarget(target: number, position: string) {
+	return createPlan(target, position).trades.map((trade) => trade.reachesTarget);
 }
 
 /** Plans for an account that holds 0.5 BTC and 2 ETH. */
@@ -50,7 +68,9 @@ function planPair(input: {
 		frozen: new Set(input.frozen),
 		cashBuffer: new Decimal(0),
 		minTradeWeight: new Decimal(0),
-	}).map((trade) => `${trade.instrumentId} ${trade.side} ${trade.quantity}`);
+		driftBand: new Decimal(0),
+		pending: new Set(),
+	}).trades.map((trade) => `${trade.instrumentId} ${trade.side} ${trade.quantity}`);
 }
 
 describe("planTrades", () => {
@@ -93,5 +113,30 @@ describe("planTrades", () => {
 			"ETH sell 2",
 		]);
 		expect(planPair({ frozen: [], prices: { ETH: 100 } })).toEqual(["BTC sell 0.5", "ETH sell 2"]);
+	});
+
+	it("trades drift only when it is above the band", () => {
+		const band = { driftBand: "0.2" };
+		expect(plan(0.3, "1.2", band)).toEqual([]);
+		expect(plan(0.3, "0.8", band)).toEqual([]);
+		expect(plan(0.3, "1.201", band)).toEqual(["sell 0.201 reduce"]);
+		expect(plan(0.3, "0.799", band)).toEqual(["buy 0.201"]);
+	});
+
+	it("trades a pending change and a full close inside the band", () => {
+		expect(plan(0.3, "1.2", { driftBand: "0.2", pending: true })).toEqual(["sell 0.2 reduce"]);
+		expect(plan(0, "0.1", { driftBand: "0.5" })).toEqual(["sell 0.1 reduce"]);
+	});
+
+	it("reports an instrument as on target only when the gap is below one lot", () => {
+		expect([...createPlan(0.3, "0.9995").onTarget]).toEqual(["BTC"]);
+		expect([...createPlan(0.3, "0.999").onTarget]).toEqual([]);
+		expect([...createPlan(0.004, "0").onTarget]).toEqual([]);
+	});
+
+	it("says which trades reach the target on their own", () => {
+		expect(reachesTarget(0.3, "0.5")).toEqual([true]);
+		expect(reachesTarget(0, "0.5")).toEqual([true]);
+		expect(reachesTarget(-0.3, "0.5")).toEqual([false, false]);
 	});
 });
