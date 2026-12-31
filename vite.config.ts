@@ -2,7 +2,10 @@ import workersLint from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
 export default defineConfig({
-	fmt: { useTabs: true, ignorePatterns: ["docs/**", "*.md", "pnpm-lock.yaml"] },
+	fmt: {
+		useTabs: true,
+		ignorePatterns: ["docs/**", "*.md", "pnpm-lock.yaml", "apps/backtest/fixtures/**"],
+	},
 	lint: {
 		extends: [workersLint],
 		env: workersLint.env,

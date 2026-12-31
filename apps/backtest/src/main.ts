@@ -1,14 +1,20 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { DAY_MS, parseTradingAccountConfig } from "@crypto-bot-edge/core";
-import { SYNTHETIC_INSTRUMENTS } from "@crypto-bot-edge/exchanges";
 import { runBacktest, runBuyAndHold } from "./backtest.ts";
+import { datasetSchema } from "./dataset.ts";
 
 const { values } = parseArgs({
 	options: {
-		from: { type: "string", default: "2025-01-01" },
-		days: { type: "string", default: "365" },
-		seed: { type: "string", default: "1" },
+		data: {
+			type: "string",
+			default: fileURLToPath(new URL("../fixtures/made-up-prices.json", import.meta.url)),
+		},
+		from: { type: "string", default: "2025-01-02" },
+		days: { type: "string", default: "39" },
 	},
 });
 
@@ -18,11 +24,12 @@ function git(...args: Array<string>): string {
 
 const from = Date.parse(`${values.from}T00:00:00Z`);
 const days = Number(values.days);
-const seed = Number(values.seed);
-if (!Number.isFinite(from) || !Number.isInteger(days) || !Number.isInteger(seed)) {
-	throw new TypeError("Usage: pnpm backtest [--from YYYY-MM-DD] [--days N] [--seed N]");
+if (!Number.isFinite(from) || !Number.isInteger(days)) {
+	throw new TypeError("Usage: pnpm backtest [--data FILE] [--from YYYY-MM-DD] [--days N]");
 }
 
+const file = readFileSync(values.data);
+const dataset = datasetSchema.parse(JSON.parse(file.toString("utf8")));
 const configInput = {
 	id: "backtest",
 	mode: "paper" as const,
@@ -33,23 +40,25 @@ const configInput = {
 	},
 	risk: {},
 	execution: {},
-	paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.0005" },
+	paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.001" },
 };
 const options = {
 	config: parseTradingAccountConfig(configInput),
-	instruments: SYNTHETIC_INSTRUMENTS,
-	seed,
-	spreadRate: 0.0002,
+	dataset,
+	orderMinimum: "5",
 	from,
 	to: from + days * DAY_MS,
 };
 
 const report = {
-	warning: "Synthetic prices. These results say nothing about real markets.",
+	data: {
+		kind: dataset.kind,
+		source: dataset.source,
+		sha256: createHash("sha256").update(file).digest("hex"),
+	},
 	codeVersion: git("rev-parse", "HEAD") + (git("status", "--porcelain") ? "-dirty" : ""),
 	period: { from: new Date(options.from).toISOString(), to: new Date(options.to).toISOString() },
-	seed,
-	spreadRate: options.spreadRate,
+	orderMinimum: options.orderMinimum,
 	config: options.config,
 	variantsTried: 1,
 	strategy: await runBacktest(options),

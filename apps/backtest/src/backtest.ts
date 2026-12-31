@@ -1,4 +1,9 @@
-import type { Strategy, TradingAccountConfig } from "@crypto-bot-edge/core";
+import type {
+	CycleRecord,
+	OrderRecord,
+	Strategy,
+	TradingAccountConfig,
+} from "@crypto-bot-edge/core";
 import {
 	AccountEngine,
 	createStrategy,
@@ -8,21 +13,24 @@ import {
 	utcDay,
 	ZERO,
 } from "@crypto-bot-edge/core";
-import type { SyntheticInstrument } from "@crypto-bot-edge/exchanges";
-import { MemoryPaperStore, PaperExchange, SyntheticMarketData } from "@crypto-bot-edge/exchanges";
-
-const HOUR_MS = 3_600_000;
-/** Fills happen this long after a candle closes, so never at the price that was decided on. */
-const DECISION_DELAY_MS = 5 * 60_000;
+import {
+	FILL_OFFSET_MS,
+	MemoryPaperStore,
+	PaperExchange,
+	RecordedMarketData,
+	VALUATION_OFFSET_MS,
+} from "@crypto-bot-edge/exchanges";
+import type { Dataset } from "./dataset.ts";
+import { toRecordedInstruments } from "./dataset.ts";
 
 export interface BacktestOptions {
 	config: TradingAccountConfig;
-	instruments: ReadonlyArray<SyntheticInstrument>;
-	seed: number;
-	spreadRate: number;
-	/** UTC epoch ms, inclusive. */
+	dataset: Dataset;
+	/** Smallest order value for every instrument, in the quote asset. */
+	orderMinimum: string;
+	/** UTC epoch ms at 00:00 UTC, inclusive. */
 	from: number;
-	/** UTC epoch ms, exclusive. */
+	/** UTC epoch ms at 00:00 UTC, exclusive. */
 	to: number;
 }
 
@@ -68,18 +76,34 @@ function summarizeCurve(curve: ReadonlyArray<Point>, initialEquity: number) {
 	};
 }
 
-/** Runs the same engine as the bot against a simulated clock, one tick per hour. */
-export async function runBacktest(
+export interface Simulation {
+	result: BacktestResult;
+	orders: ReadonlyArray<OrderRecord>;
+	cycles: ReadonlyArray<CycleRecord>;
+}
+
+/**
+ * Runs the same engine as the bot against a simulated clock. Each day it decides and fills at
+ * 00:35 UTC, and only values the account at 23:59 UTC. Refuses real data: no run on it may
+ * happen before the registered criteria can be checked.
+ */
+export async function simulate(
 	options: BacktestOptions,
 	strategy: Strategy = createStrategy(options.config.strategy),
-): Promise<BacktestResult> {
-	const { config, from, to } = options;
-	if (to - from < 2 * DAY_MS) {
-		throw new Error("A backtest needs at least two days");
+): Promise<Simulation> {
+	const { config, dataset, from, to } = options;
+	if (dataset.kind !== "fixture") {
+		throw new Error("Only fixture datasets can be backtested until registered runs exist");
+	}
+	if (from % DAY_MS !== 0 || to % DAY_MS !== 0 || to - from < 2 * DAY_MS) {
+		throw new Error("A backtest needs at least two whole UTC days");
 	}
 	let now = from;
 	const clock = { now: () => now };
-	const marketData = new SyntheticMarketData({ ...options, clock });
+	const marketData = new RecordedMarketData(
+		toRecordedInstruments(dataset, options.orderMinimum),
+		clock,
+	);
 	const store = new MemoryAccountStore();
 	const exchange = new PaperExchange({
 		marketData,
@@ -89,20 +113,26 @@ export async function runBacktest(
 	const engine = new AccountEngine({ config, strategy, marketData, exchange, store, clock });
 
 	const curve: Array<Point> = [];
-	for (let time = from + DECISION_DELAY_MS; time < to; time += HOUR_MS) {
-		now = time;
-		await engine.tick();
+	const recordPoint = async () => {
 		const { equity, cash } = await exchange.getSnapshot();
 		curve.push({
 			day: utcDay(now),
 			equity: equity.toNumber(),
 			exposure: equity.minus(cash).div(equity).toNumber(),
 		});
+	};
+	for (let day = from; day < to; day += DAY_MS) {
+		now = day + FILL_OFFSET_MS;
+		await engine.tick();
+		await recordPoint();
+		now = day + VALUATION_OFFSET_MS;
+		await engine.markToMarket();
+		await recordPoint();
 	}
 
 	const orders = [...store.orders.values()];
 	const { equity } = await exchange.getSnapshot();
-	return {
+	const result = {
 		...summarizeCurve(curve, config.paper.initialCash.toNumber()),
 		tradeCount: orders.filter((order) => order.status === "filled").length,
 		blockedOrRejectedCount: orders.filter(
@@ -111,6 +141,11 @@ export async function runBacktest(
 		fees: orders.reduce((sum, order) => sum.plus(new Decimal(order.fee)), ZERO).toFixed(2),
 		finalEquity: equity.toFixed(2),
 	};
+	return { result, orders, cycles: [...store.cycles.values()] };
+}
+
+export async function runBacktest(options: BacktestOptions): Promise<BacktestResult> {
+	return (await simulate(options)).result;
 }
 
 /** Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing. */
@@ -144,8 +179,9 @@ export async function runBuyAndHold(options: BacktestOptions): Promise<BacktestR
 		maxGrossExposure: unlimited,
 		maxDailyLoss: unlimited,
 	};
-	return runBacktest(
+	const { result } = await simulate(
 		{ ...options, config: { ...config, risk } },
 		createBuyAndHoldStrategy(createStrategy(config.strategy)),
 	);
+	return result;
 }

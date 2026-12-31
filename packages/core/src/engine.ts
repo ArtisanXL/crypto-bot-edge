@@ -76,6 +76,11 @@ export class AccountEngine {
 		await this.#decide();
 	}
 
+	/** Records the account's equity for the risk limits. Makes no decision and sends no order. */
+	async markToMarket(): Promise<void> {
+		await this.#loadView();
+	}
+
 	engageKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
 		store.setKillSwitch({ engaged: true, reason, changedAt: clock.now() });
