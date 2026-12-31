@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a strategy, an exchange, or another improvement
+labels: [enhancement, needs-triage]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can you not do today, or what goes wrong without this?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the behavior you want. For a strategy, name the instruments, the candle interval and the rule.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: For a strategy, link the research or backtest, and say which costs and which out-of-sample period it covers.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

@@ -1,43 +1,111 @@
 # Crypto Bot Edge
 
-A crypto trading bot for Cloudflare Workers. Strategies return target portfolios, and one shared engine turns them into risk-checked orders in backtest and paper mode.
+[![CodeQL](https://github.com/ArtisanXL/crypto-bot-edge/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ArtisanXL/crypto-bot-edge/actions/workflows/codeql.yml)
 
-**Status:** scaffold. It trades simulated funds on made-up prices. There is no exchange connection and no live mode yet.
+A crypto trading bot for Cloudflare Workers. Strategies say which portfolio they want to hold, and one shared engine turns that into risk-checked orders, with the same code in backtests and in paper trading.
 
-## Layout
+> [!IMPORTANT]
+> This is an early version. It trades simulated funds on made-up prices. There is no exchange connection and no live mode yet.
 
-| Path | Contents |
-|---|---|
-| `packages/core` | Strategy interface, trade planner, risk layer, account engine. No Cloudflare APIs. |
-| `packages/exchanges` | Paper exchange and synthetic market data |
-| `apps/bot` | Worker: HTTP API, cron watchdog, one Durable Object per trading account |
-| `apps/backtest` | Local backtest command |
+## How it works
 
-Terms are defined in [GLOSSARY.md](GLOSSARY.md) and decisions in [docs/adr](docs/adr).
+1. A **strategy** looks at closed candles and returns target weights, such as 15% BTC and 15% ETH. It never creates orders.
+2. The **engine** compares those targets with the actual positions and plans the trades that close the gap.
+3. The **risk layer** checks every order immediately before it is submitted.
+4. The **exchange** fills the order. Today that is a simulator with fees and slippage.
 
-## Commands
+On Cloudflare, each trading account is one Durable Object that owns its orders, positions, and risk state. It checks its equity every 5 minutes and decides once per closed candle. A cron trigger runs every 15 minutes and restarts any account that has stopped.
 
-Requires Node.js 22.19 or later and pnpm.
+## Quick start
+
+You need Node.js 22.19 or later in the 22 line, 24.11 or later in the 24 line, or any version from 26 on, and [pnpm](https://pnpm.io/installation). You do not need an exchange or Cloudflare account.
 
 ```sh
+git clone https://github.com/ArtisanXL/crypto-bot-edge.git
+cd crypto-bot-edge
 pnpm install
-pnpm check           # format, lint, types
-pnpm test
 pnpm backtest --from 2025-01-01 --days 365 --seed 1
-pnpm deploy:dry-run  # build and validate without uploading
-pnpm dev             # copy apps/bot/.dev.vars.example to apps/bot/.dev.vars and set a token first
 ```
 
-## API
+The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. The prices are synthetic, so the numbers show that the engine works and say nothing about real markets.
 
-Every request needs `Authorization: Bearer <API_TOKEN>`. The token is a Workers secret of at least 32 characters.
+## Run the Worker locally
+
+1. Copy `apps/bot/.dev.vars.example` to `apps/bot/.dev.vars` and replace the value with a random token of at least 32 characters, for example from `openssl rand -hex 32`. Shorter tokens are refused.
+2. Start the Worker with `pnpm dev`. It listens on `http://localhost:5173`.
+3. Run the cron trigger once, because it does not fire by itself locally:
+
+   ```sh
+   curl -X POST "http://localhost:5173/cdn-cgi/local/explorer/api/local/scheduled?worker=crypto-bot-edge-paper" \
+     -H "Content-Type: application/json" -d '{"cron":"*/15 * * * *"}'
+   ```
+
+4. Ask for the account's status:
+
+   ```sh
+   curl -H "Authorization: Bearer <your token>" http://localhost:5173/accounts/paper-demo/status
+   ```
+
+## HTTP API
+
+Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 
 | Request | Effect |
 |---|---|
 | `GET /accounts` | List trading account ids |
 | `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders |
-| `POST /accounts/:id/engage-kill-switch` | Cancel and block opening orders |
+| `POST /accounts/:id/engage-kill-switch` | Cancel and block opening orders. Positions stay open. |
 | `POST /accounts/:id/release-kill-switch` | Allow opening orders again |
 | `POST /accounts/:id/flatten` | Engage the kill switch and close every position |
 
-Trading accounts and their risk limits are configured in `apps/bot/src/accounts.ts`. A new account starts within 15 minutes of a deploy, on the next cron run.
+## Risk limits
+
+Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. An account that sets nothing gets these defaults:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `maxPositionWeight` | 20% | Largest position in one instrument, as a share of equity |
+| `maxGrossExposure` | 100% | Largest sum of all positions, so no leverage |
+| `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
+| `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
+
+A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position.
+
+## Deploy to Cloudflare
+
+Always pass `--mode paper`. There is no live mode, and `--mode live` is refused.
+
+```sh
+pnpm deploy:dry-run
+pnpm --filter @crypto-bot-edge/bot exec cf deploy --mode paper
+```
+
+The Worker is named `crypto-bot-edge-paper` and needs a Workers secret called `API_TOKEN` with at least 32 characters. Until it is set, the API refuses every request. A new trading account starts on the next cron run, within 15 minutes.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `packages/core` | Strategy interface, trade planner, risk layer, account engine. No Cloudflare APIs. |
+| `packages/exchanges` | Paper exchange and synthetic market data |
+| `apps/bot` | The Worker: HTTP API, cron trigger, one Durable Object per trading account |
+| `apps/backtest` | Local backtest command |
+| `docs/adr` | Architecture decisions and their reasons |
+| `docs/research` | Notes on [trading strategies](docs/research/strategies/README.md) |
+
+Project terms are defined in [GLOSSARY.md](GLOSSARY.md).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `pnpm check` | Check formatting, lint, and types |
+| `pnpm format` | Fix formatting |
+| `pnpm test` | Run all tests |
+| `pnpm backtest` | Run a backtest. Options: `--from`, `--days`, `--seed` |
+| `pnpm dev` | Run the Worker locally |
+| `pnpm deploy:dry-run` | Build and validate the Worker without uploading it |
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, rules, and how to add a strategy. Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
