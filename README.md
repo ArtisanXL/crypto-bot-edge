@@ -82,7 +82,7 @@ The versions are correlated, so the count is a fixed hurdle and not a significan
 |---|---|
 | `dailySharpe`, `dayCount`, `skewness`, `kurtosis` | Of the daily returns. The Sharpe ratio is not annualized here, and the kurtosis of a normal distribution is 3. |
 | `observedVariance`, `usedVariance` | Variance of the daily Sharpe ratio across the variants in `variantsTried`, and the larger of that and `1/(dayCount - 1)` |
-| `trials` | For 3, 10, 50 and 100 strategies tried (`count`), because the number of earlier ones is unknown: the annualized Sharpe ratio expected from luck alone (`luckySharpe`), and the probability that the true one is above it (`probability`), which is the Deflated Sharpe Ratio. It treats days as independent. |
+| `trials` | For 3, 10, 50 and 100 independent strategies tried (`count`), because the number of earlier ones is unknown: the annualized Sharpe ratio expected from luck alone (`luckySharpe`), and the confidence that the true one is above it (`probability`), which is the Deflated Sharpe Ratio. It treats days as independent. Variants of one strategy are not independent, so `variantsTried` is not a row of this table. |
 
 A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 

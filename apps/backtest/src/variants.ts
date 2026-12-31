@@ -78,7 +78,7 @@ export function createInformationalVariants(
  * The first of these variants with each different strategy rule. The order minimum is a setting of
  * the account and not of the strategy, so a variant that changes only that is left out.
  */
-export function selectStrategyRules<T extends VariantSettings>(
+export function selectDistinctVariants<T extends VariantSettings>(
 	variants: ReadonlyArray<T>,
 ): Array<T> {
 	const ruleOf = ({ lookbacks, fixedUniverse }: T) => JSON.stringify([lookbacks, fixedUniverse]);

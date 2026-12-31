@@ -19,7 +19,7 @@ import type { Variant, VariantSettings } from "./variants.ts";
 import {
 	createInformationalVariants,
 	createPrimaryVariant,
-	selectStrategyRules,
+	selectDistinctVariants,
 } from "./variants.ts";
 
 export interface ReportInput {
@@ -210,7 +210,7 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		const { report } = await runVariant(input, variant, { costPerSide: deciding, delayDays: 0 });
 		informationalRuns.push(report);
 	}
-	const strategyRules = selectStrategyRules([judged, ...informationalRuns]);
+	const distinctVariants = selectDistinctVariants([judged, ...informationalRuns]);
 	const baselines = await runBaselines(input);
 	const volatilityBasket = baselines.find(({ report }) => report.baseline === "volatility-basket");
 	if (!volatilityBasket) {
@@ -226,7 +226,7 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		},
 		seed: registration.seed.value,
 		orderMinimum: registration.orderMinimum.value,
-		variantsTried: strategyRules.length,
+		variantsTried: distinctVariants.length,
 		drawdownLimitEnforced: false,
 		runs,
 		informationalRuns,
@@ -240,7 +240,7 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		),
 		deflatedSharpe: deflateSharpe(
 			returns,
-			strategyRules.map(({ result }) => result.sharpe),
+			distinctVariants.map(({ result }) => result.sharpe),
 			registration.deflatedSharpe,
 		),
 	};

@@ -82,15 +82,15 @@ export function expectedLuckySharpe(variance: number, trials: number): number {
 }
 
 /**
- * Probability that the true daily Sharpe ratio is above `benchmark`, corrected for the length,
+ * Probability that the true daily Sharpe ratio is above `threshold`, corrected for the length,
  * skewness and kurtosis of the sample. It treats the days as independent. Null when it is undefined.
  */
 export function sharpeProbability(
 	{ dailySharpe, dayCount, skewness, kurtosis }: ReturnStatistics,
-	benchmark: number,
+	threshold: number,
 ): number | null {
 	const deviation = Math.sqrt(1 - skewness * dailySharpe + ((kurtosis - 1) / 4) * dailySharpe ** 2);
-	const score = ratio((dailySharpe - benchmark) * Math.sqrt(dayCount - 1), deviation);
+	const score = ratio((dailySharpe - threshold) * Math.sqrt(dayCount - 1), deviation);
 	return score === null ? null : normalCdf(score);
 }
 
@@ -124,11 +124,11 @@ export function deflateSharpe(
 		observedVariance,
 		usedVariance,
 		trials: trialCounts.map((count) => {
-			const luckySharpe = expectedLuckySharpe(usedVariance, count);
+			const dailyLuckySharpe = expectedLuckySharpe(usedVariance, count);
 			return {
 				count,
-				luckySharpe: luckySharpe * Math.sqrt(DAYS_PER_YEAR),
-				probability: sharpeProbability(statistics, luckySharpe),
+				luckySharpe: dailyLuckySharpe * Math.sqrt(DAYS_PER_YEAR),
+				probability: sharpeProbability(statistics, dailyLuckySharpe),
 			};
 		}),
 	};

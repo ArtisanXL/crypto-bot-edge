@@ -16,7 +16,7 @@ describe("the Sharpe ratio expected from luck alone", () => {
 	});
 });
 
-describe("the probability that a Sharpe ratio is above a benchmark", () => {
+describe("the probability that a Sharpe ratio is above a threshold", () => {
 	it("matches the worked example of Bailey and López de Prado", () => {
 		const statistics = {
 			dailySharpe: 2.5 / Math.sqrt(250),
@@ -24,11 +24,11 @@ describe("the probability that a Sharpe ratio is above a benchmark", () => {
 			skewness: -3,
 			kurtosis: 10,
 		};
-		const benchmark = expectedLuckySharpe(0.5 / 250, 100);
-		expect(sharpeProbability(statistics, benchmark)).toBeCloseTo(0.9004, 4);
+		const threshold = expectedLuckySharpe(0.5 / 250, 100);
+		expect(sharpeProbability(statistics, threshold)).toBeCloseTo(0.9004, 4);
 	});
 
-	it("stays between 0 and 1 far from the benchmark", () => {
+	it("stays between 0 and 1 far from the threshold", () => {
 		const statistics = { dailySharpe: 0, dayCount: 2191, skewness: 0, kurtosis: 3 };
 		expect(sharpeProbability(statistics, 0)).toBeCloseTo(0.5, 12);
 		expect(sharpeProbability(statistics, -2)).toBe(1);
