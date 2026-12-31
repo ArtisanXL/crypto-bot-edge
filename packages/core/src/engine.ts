@@ -6,7 +6,7 @@ import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { evaluateOrder, markRiskDay } from "./risk.ts";
+import { evaluateOrder, markDrawdown, markRiskDay } from "./risk.ts";
 import type {
 	AccountStore,
 	CycleRecord,
@@ -27,6 +27,11 @@ export interface EngineDependencies {
 	exchange: Exchange;
 	store: AccountStore;
 	clock: Clock;
+	/**
+	 * False only in backtests: the first breach of the drawdown limit is then recorded, but does
+	 * not engage the kill switch. Defaults to true.
+	 */
+	enforceDrawdownLimit?: boolean;
 }
 
 interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
@@ -110,8 +115,8 @@ function countsAfterPlanning(input: {
 /**
  * Runs one trading account. Backtest, paper and live all use this class.
  *
- * `tick`, `cancelOpeningOrders` and `flatten` must never overlap; the host serializes them.
- * The kill switch setters are synchronous and may be called while a tick is in progress.
+ * `tick`, `cancelOpeningOrders`, `releaseKillSwitch` and `flatten` must never overlap; the host
+ * serializes them. `engageKillSwitch` is synchronous and may be called while a tick is in progress.
  */
 export class AccountEngine {
 	readonly #deps: EngineDependencies;
@@ -123,14 +128,20 @@ export class AccountEngine {
 	/** Safe to repeat: a closed candle is decided once, and orders are submitted once. */
 	async tick(): Promise<void> {
 		await this.#reconcileOrders();
-		await this.#loadView();
+		await this.markToMarket();
+		if (this.#deps.store.getKillSwitch().engaged) {
+			await this.#tryCancelOpeningOrders();
+		}
 		await this.#executePlannedOrders();
 		await this.#decide();
 	}
 
-	/** Records the account's equity for the risk limits. Makes no decision and sends no order. */
+	/**
+	 * Records the account's equity for the risk limits, as one reading for the drawdown limit.
+	 * Makes no decision and sends no order.
+	 */
 	async markToMarket(): Promise<void> {
-		await this.#loadView();
+		this.#checkDrawdown(await this.#loadView());
 	}
 
 	engageKillSwitch(reason: string): void {
@@ -139,21 +150,36 @@ export class AccountEngine {
 		this.#record("kill-switch-engaged", { reason });
 	}
 
+	/** After a breach of the drawdown limit, the next valid reading becomes the new peak. */
 	releaseKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
+		if (store.getDrawdown()?.limitHit) {
+			store.setDrawdown(null);
+		}
 		store.setKillSwitch({ engaged: false, reason, changedAt: clock.now() });
 		this.#record("kill-switch-released", { reason });
 	}
 
-	/** Leaves reducing orders, such as protective stops, in place. */
+	/**
+	 * Leaves reducing orders, such as protective stops, in place. Tries every opening order, and
+	 * throws afterwards when any could not be canceled.
+	 */
 	async cancelOpeningOrders(): Promise<void> {
 		const { exchange } = this.#deps;
 		const openOrders = await exchange.getOpenOrders();
+		const failures: Array<string> = [];
 		for (const order of openOrders.filter((candidate) => !candidate.reduceOnly)) {
-			await exchange.cancelOrder(order.instrumentId, order.clientOrderId);
-			this.#record("order-cancel-requested", { clientOrderId: order.clientOrderId });
+			try {
+				await exchange.cancelOrder(order.instrumentId, order.clientOrderId);
+				this.#record("order-cancel-requested", { clientOrderId: order.clientOrderId });
+			} catch (error) {
+				failures.push(`${order.clientOrderId}: ${String(error)}`);
+			}
 		}
 		await this.#reconcileOrders();
+		if (failures.length > 0) {
+			throw new Error(`Could not cancel opening orders: ${failures.join("; ")}`);
+		}
 	}
 
 	/** Closes every position. The kill switch must be engaged first, so nothing reopens. */
@@ -175,6 +201,39 @@ export class AccountEngine {
 			undefined,
 		);
 		await this.#executePlannedOrders();
+	}
+
+	/** A failure must not keep the rest of the tick from reducing positions. The next tick retries. */
+	async #tryCancelOpeningOrders(): Promise<void> {
+		try {
+			await this.cancelOpeningOrders();
+		} catch (error) {
+			this.#record("cancel-opening-orders-failed", { error: String(error) });
+		}
+	}
+
+	#checkDrawdown({ snapshot, quotes }: AccountView): void {
+		const { config, store, clock, enforceDrawdownLimit = true } = this.#deps;
+		const fullyPriced = [...snapshot.positions.keys()].every((id) => {
+			const quote = quotes.get(id);
+			return quote !== undefined && isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs);
+		});
+		const previous = store.getDrawdown();
+		const drawdown = markDrawdown(
+			previous,
+			{ equity: snapshot.equity, fullyPriced },
+			config.risk.maxDrawdown,
+		);
+		store.setDrawdown(drawdown);
+		if (!drawdown?.limitHit) {
+			return;
+		}
+		if (!previous?.limitHit) {
+			this.#record("drawdown-limit-hit", { ...drawdown });
+		}
+		if (enforceDrawdownLimit && !store.getKillSwitch().engaged) {
+			this.engageKillSwitch("drawdown-limit");
+		}
 	}
 
 	async #decide(): Promise<void> {

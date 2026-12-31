@@ -1,5 +1,5 @@
 import type { OrderSide } from "./exchange.ts";
-import type { RiskDay } from "./risk.ts";
+import type { DrawdownState, RiskDay } from "./risk.ts";
 import type { JsonValue } from "./strategy.ts";
 
 /**
@@ -102,6 +102,9 @@ export interface AccountStore {
 	setKillSwitch(state: KillSwitchState): void;
 	getRiskDay(): RiskDay | null;
 	setRiskDay(day: RiskDay): void;
+	getDrawdown(): DrawdownState | null;
+	/** Null clears it, so that the next valid reading becomes the new peak. */
+	setDrawdown(drawdown: DrawdownState | null): void;
 	getLastPrices(): LastPrices;
 	/** Replaces all last prices. */
 	setLastPrices(prices: LastPrices): void;
@@ -132,6 +135,7 @@ export class MemoryAccountStore implements AccountStore {
 	readonly orders = new Map<string, OrderRecord>();
 	#killSwitch = NO_KILL_SWITCH;
 	#riskDay: RiskDay | null = null;
+	#drawdown: DrawdownState | null = null;
 	#lastPrices: LastPrices = {};
 	#strategyState: JsonValue = null;
 	#executedCounts: ExecutedCounts = {};
@@ -150,6 +154,14 @@ export class MemoryAccountStore implements AccountStore {
 
 	setRiskDay(day: RiskDay): void {
 		this.#riskDay = structuredClone(day);
+	}
+
+	getDrawdown(): DrawdownState | null {
+		return structuredClone(this.#drawdown);
+	}
+
+	setDrawdown(drawdown: DrawdownState | null): void {
+		this.#drawdown = structuredClone(drawdown);
 	}
 
 	getLastPrices(): LastPrices {

@@ -27,6 +27,7 @@ function context(
 			maxPositionWeight: new Decimal("0.2"),
 			maxGrossExposure: new Decimal("0.5"),
 			maxDailyLoss: new Decimal("0.03"),
+			maxDrawdown: new Decimal("0.2"),
 			maxQuoteAgeMs: 30_000,
 			maxUnpricedWeight: new Decimal(0),
 		},

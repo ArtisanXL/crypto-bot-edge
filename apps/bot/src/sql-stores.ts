@@ -3,6 +3,7 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
+	DrawdownState,
 	ExecutedCounts,
 	JsonValue,
 	KillSwitchState,
@@ -65,6 +66,18 @@ export class SqlAccountStore implements AccountStore {
 
 	setRiskDay(day: RiskDay): void {
 		this.#storage.kv.put("risk-day", day);
+	}
+
+	getDrawdown(): DrawdownState | null {
+		return this.#storage.kv.get<DrawdownState>("drawdown") ?? null;
+	}
+
+	setDrawdown(drawdown: DrawdownState | null): void {
+		if (drawdown) {
+			this.#storage.kv.put("drawdown", drawdown);
+		} else {
+			this.#storage.kv.delete("drawdown");
+		}
 	}
 
 	getLastPrices(): LastPrices {

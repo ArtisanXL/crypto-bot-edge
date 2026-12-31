@@ -37,6 +37,8 @@ class TestMarketData extends SyntheticMarketData {
 	withoutQuote: Array<string> = [];
 	/** Instruments whose quote has lost its bid. */
 	withoutBid: Array<string> = [];
+	/** Instruments whose quote is one hour old. */
+	withOldQuote: Array<string> = [];
 
 	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		const candles = await super.getCandles(request);
@@ -44,8 +46,13 @@ class TestMarketData extends SyntheticMarketData {
 	}
 
 	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
-		const quotes = await super.getQuotes(
+		const allQuotes = await super.getQuotes(
 			instrumentIds.filter((id) => !this.withoutQuote.includes(id)),
+		);
+		const quotes = allQuotes.map((quote) =>
+			this.withOldQuote.includes(quote.instrumentId)
+				? { ...quote, timestamp: quote.timestamp - 3_600_000 }
+				: quote,
 		);
 		if (this.fixedPrice !== null) {
 			const price = new Decimal(this.fixedPrice);
@@ -347,6 +354,207 @@ describe("kill switch", () => {
 		clock.time += DAY_MS;
 		await engine.tick();
 		expect((await exchange.getSnapshot()).positions.size).toBe(3);
+	});
+});
+
+/**
+ * One coin bought at a price of 100 without costs, with all of the 10,000. Every reading sets
+ * its price and runs one tick, which decides nothing until the next UTC day.
+ */
+async function setUpDrawdown(targets: Record<string, number> = { "BTC-USDT": 1 }) {
+	const model = { targets };
+	const setup = setUp(
+		{ decide: () => ({ targets: new Map(Object.entries(model.targets)), state: null }) },
+		{ maxPositionWeight: "1", maxDailyLoss: "1", maxUnpricedWeight: "1" },
+		{
+			execution: { cashBuffer: "0", minTradeWeight: "0" },
+			paper: { initialCash: "10000", feeRate: "0", slippageRate: "0" },
+		},
+	);
+	const { marketData, clock, store, createEngine } = setup;
+	marketData.fixedPrice = 100;
+	await setup.engine.tick();
+	const read = async (...prices: Array<number>) => {
+		for (const price of prices) {
+			marketData.fixedPrice = price;
+			clock.time += 300_000;
+			await createEngine().tick();
+		}
+	};
+	const isStopped = () => store.getKillSwitch().engaged;
+	const peak = () => store.getDrawdown()?.peakEquity;
+	const eventCount = (type: string) => store.events.filter((event) => event.type === type).length;
+	return { ...setup, model, read, isStopped, peak, eventCount };
+}
+
+function openOrder(clientOrderId: string, reduceOnly = false): OrderReport {
+	return {
+		clientOrderId,
+		instrumentId: "BTC-USDT",
+		reduceOnly,
+		status: "open",
+		filledQuantity: new Decimal(0),
+		averagePrice: null,
+		fee: new Decimal(0),
+		reason: null,
+	};
+}
+
+describe("drawdown limit", () => {
+	it("engages the kill switch at the second reading in a row exactly 20% below the peak", async () => {
+		const { read, isStopped, store, eventCount } = await setUpDrawdown();
+		await read(80.01, 80.01, 80);
+		expect(isStopped()).toBe(false);
+		await read(80);
+		expect(store.getKillSwitch()).toMatchObject({ engaged: true, reason: "drawdown-limit" });
+		expect(store.getDrawdown()).toMatchObject({ peakEquity: "10000", limitHit: true });
+		await read(70, 120, 120);
+		expect(isStopped()).toBe(true);
+		expect(eventCount("drawdown-limit-hit")).toBe(1);
+		expect(eventCount("kill-switch-engaged")).toBe(1);
+	});
+
+	it("ignores one bad reading, low or high", async () => {
+		const { read, isStopped, peak } = await setUpDrawdown();
+		await read(10, 100, 10, 100);
+		expect(isStopped()).toBe(false);
+		await read(1000, 100, 1000, 100, 100);
+		expect(isStopped()).toBe(false);
+		expect(peak()).toBe("10000");
+		await read(110, 120);
+		expect(peak()).toBe("11000");
+	});
+
+	it("counts one reading per tick, however many orders the tick submits", async () => {
+		const { read, model, clock, isStopped, exchange } = await setUpDrawdown();
+		model.targets = { "BTC-USDT": 0.3, "ETH-USDT": 0.3, "SOL-USDT": 0.3 };
+		clock.time += DAY_MS;
+		await read(50);
+		expect(exchange.submitted).toHaveLength(4);
+		expect(isStopped()).toBe(false);
+	});
+
+	it("blocks the openings of the tick that finds the breach, while its exits fill", async () => {
+		const { read, model, clock, store, exchange } = await setUpDrawdown();
+		await read(80);
+		model.targets = { "BTC-USDT": 0.5, "ETH-USDT": 0.4 };
+		exchange.openOrders = [openOrder("resting")];
+		clock.time += DAY_MS;
+		await read(80);
+		expect([...store.orders.values()].map(({ side, status }) => `${side} ${status}`)).toEqual([
+			"buy filled",
+			"sell filled",
+			"buy blocked",
+		]);
+		expect(exchange.canceled).toEqual(["resting"]);
+	});
+
+	it("cancels resting opening orders in every tick while the kill switch is engaged", async () => {
+		const { read, exchange, engine } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("resting"), openOrder("protective", true)];
+		await read(100);
+		expect(exchange.canceled).toEqual([]);
+		engine.engageKillSwitch("test");
+		await read(100, 100);
+		expect(exchange.canceled).toEqual(["resting", "resting"]);
+	});
+
+	it("still fills exits and cancels the other orders when one cancellation fails", async () => {
+		const { read, model, clock, exchange, engine, statuses, eventCount } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("stuck"), openOrder("resting")];
+		const cancelOrder = exchange.cancelOrder.bind(exchange);
+		vi.spyOn(exchange, "cancelOrder").mockImplementation(async (instrumentId, id) => {
+			if (id === "stuck") {
+				throw new Error("timeout");
+			}
+			await cancelOrder(instrumentId, id);
+		});
+		engine.engageKillSwitch("test");
+		model.targets = {};
+		clock.time += DAY_MS;
+		await read(100);
+		expect(exchange.canceled).toEqual(["resting"]);
+		expect(statuses()).toEqual(["filled", "filled"]);
+		expect(eventCount("cancel-opening-orders-failed")).toBe(1);
+		await expect(engine.cancelOpeningOrders()).rejects.toThrow("timeout");
+	});
+
+	it("starts from a new peak after the release of a breach", async () => {
+		const { read, engine, isStopped, store, peak, exchange } = await setUpDrawdown();
+		await read(80, 80);
+		engine.releaseKillSwitch("test");
+		expect(isStopped()).toBe(false);
+		expect(store.getDrawdown()).toBeNull();
+		await read(70);
+		expect(peak()).toBe("7000");
+		await read(56.01, 56.01, 56);
+		expect(isStopped()).toBe(false);
+		await read(56);
+		expect(isStopped()).toBe(true);
+		expect(exchange.submitted).toHaveLength(1);
+	});
+
+	it("keeps the peak after the release of a manual stop", async () => {
+		const { read, engine, isStopped, peak } = await setUpDrawdown();
+		engine.engageKillSwitch("test");
+		await read(85);
+		engine.releaseKillSwitch("test");
+		expect(peak()).toBe("10000");
+		await read(80, 80);
+		expect(isStopped()).toBe(true);
+	});
+
+	it("remembers a breach during a manual stop", async () => {
+		const { read, engine, store, peak } = await setUpDrawdown();
+		engine.engageKillSwitch("manual");
+		await read(80, 80, 90);
+		expect(store.getKillSwitch()).toMatchObject({ engaged: true, reason: "manual" });
+		expect(store.getDrawdown()?.limitHit).toBe(true);
+		engine.releaseKillSwitch("test");
+		await read(90);
+		expect(peak()).toBe("9000");
+	});
+
+	it("engages the switch again when a breach was released without clearing it", async () => {
+		const { read, store, isStopped, eventCount } = await setUpDrawdown();
+		await read(80, 80);
+		store.setKillSwitch({ engaged: false, reason: "older version", changedAt: null });
+		await read(80);
+		expect(isStopped()).toBe(true);
+		expect(eventCount("drawdown-limit-hit")).toBe(1);
+	});
+
+	it.each(["withoutQuote", "withOldQuote"] as const)(
+		"never raises the peak while a holding is valued at its last price (%s)",
+		async (problem) => {
+			const { read, marketData, peak, isStopped } = await setUpDrawdown({
+				"BTC-USDT": 0.5,
+				"ETH-USDT": 0.5,
+			});
+			marketData[problem] = ["ETH-USDT"];
+			await read(200, 200, 200);
+			expect(peak()).toBe("10000");
+			marketData[problem] = [];
+			await read(200);
+			expect(peak()).toBe("10000");
+			await read(200);
+			expect(peak()).toBe("20000");
+			marketData[problem] = ["ETH-USDT"];
+			await read(20, 20);
+			expect(isStopped()).toBe(true);
+		},
+	);
+
+	it("takes no first peak while a holding is valued at its last price", async () => {
+		const { read, marketData, store, engine, peak } = await setUpDrawdown();
+		await read(80, 80);
+		engine.releaseKillSwitch("test");
+		marketData.withoutQuote = ["BTC-USDT"];
+		await read(80);
+		expect(store.getDrawdown()).toBeNull();
+		marketData.withoutQuote = [];
+		await read(75);
+		expect(peak()).toBe("7500");
 	});
 });
 
