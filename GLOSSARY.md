@@ -70,8 +70,12 @@ _Avoid_: Risk manager, validator
 The largest fall in equity allowed since the start of the UTC day. Once hit, opening orders stay blocked until the next UTC day.
 _Avoid_: Stop loss
 
+**Drawdown limit**:
+The largest fall from peak equity allowed before the kill switch engages.
+_Avoid_: Daily loss limit, stop loss
+
 **Kill switch**:
-An owner-controlled state that cancels and blocks opening orders. Positions and protective stops stay in place.
+A state that cancels and blocks opening orders. The owner or the drawdown limit engages it, and only the owner releases it. Positions and protective stops stay in place.
 _Avoid_: Emergency stop, pause
 
 **Flatten**:
