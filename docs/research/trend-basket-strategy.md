@@ -192,10 +192,13 @@ Implications (ours):
 - Alarms have ["guaranteed at-least-once execution"](https://developers.cloudflare.com/durable-objects/api/alarms), so a run can repeat. Key each run by strategy version, asset and candle open time. Use deterministic client order IDs, and reconcile actual positions before sending the difference to target.
 - Persist each model's position and trailing stop. With 12 coins and 9 lookbacks that is 108 small records, and they can be rebuilt by replaying candles after a loss.
 
-## 8. Open checks
+## 8. Checks
 
-1. Does the Binance archive hold delisted pairs?
-2. What are the OKX spot fee tier and minimum order sizes for the selected coins?
+**Delisted pairs in the Binance archive: passed on 2026-12-31.** All 13 pairs in the run registration are present from 2021-01-01, or from their later first trading day, to exactly the announced last trading day. None has a day without trades in between. The old LUNA ends on 2022-05-13, before its ticker was reused. Repeat the check with `pnpm --filter @crypto-bot-edge/backtest check-archive`.
+
+This samples known delistings. It does not prove that every delisted pair is in the archive.
+
+**Still open:** the OKX spot fee tier and the minimum order sizes for the selected coins.
 
 ## Sources
 
