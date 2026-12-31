@@ -5,6 +5,14 @@ export { TradingAccount } from "./trading-account.ts";
 
 const ACCOUNT_ROUTE = new URLPattern({ pathname: "/accounts/:id/:action" });
 
+/**
+ * Asia-Pacific is closest to OKX. The hint only counts when the object is first
+ * created, so every caller must go through this function.
+ */
+function getTradingAccount(ctx: ExecutionContext, id: string) {
+	return ctx.exports.TradingAccount.getByName(id, { locationHint: "apac" });
+}
+
 function errorResponse(status: number, error: string): Response {
 	return Response.json({ error }, { status });
 }
@@ -15,7 +23,7 @@ async function handleAccountRequest(
 	accountId: string,
 	action: string,
 ): Promise<Response> {
-	const account = ctx.exports.TradingAccount.getByName(accountId);
+	const account = getTradingAccount(ctx, accountId);
 	switch (`${request.method} ${action}`) {
 		case "GET status": {
 			break;
@@ -57,9 +65,7 @@ export default {
 
 	async scheduled(_controller, _env, ctx): Promise<void> {
 		await Promise.all(
-			[...TRADING_ACCOUNTS.keys()].map(async (id) =>
-				ctx.exports.TradingAccount.getByName(id).ensureRunning(),
-			),
+			[...TRADING_ACCOUNTS.keys()].map(async (id) => getTradingAccount(ctx, id).ensureRunning()),
 		);
 	},
 } satisfies ExportedHandler<Env>;
