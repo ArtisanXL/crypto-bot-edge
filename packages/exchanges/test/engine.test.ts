@@ -1,0 +1,258 @@
+import type { MarketOrder, OrderReport, Quote, Strategy } from "@crypto-bot-edge/core";
+import {
+	AccountEngine,
+	createStrategy,
+	DAY_MS,
+	Decimal,
+	MemoryAccountStore,
+	parseTradingAccountConfig,
+} from "@crypto-bot-edge/core";
+import { describe, expect, it } from "vite-plus/test";
+import {
+	MemoryPaperStore,
+	PaperExchange,
+	SYNTHETIC_INSTRUMENTS,
+	SyntheticMarketData,
+} from "../src/index.ts";
+
+const START = Date.UTC(2026, 0, 2, 0, 5);
+const WEIGHTS = { "BTC-USDT": 0.15, "ETH-USDT": 0.15, "SOL-USDT": 0.15 };
+
+class TestMarketData extends SyntheticMarketData {
+	priceFactor = 1;
+	quoteDelayMs = 0;
+
+	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
+		const quotes = await super.getQuotes(instrumentIds);
+		return quotes.map((quote) => ({
+			...quote,
+			bid: quote.bid.times(this.priceFactor),
+			ask: quote.ask.times(this.priceFactor),
+			timestamp: quote.timestamp - this.quoteDelayMs,
+		}));
+	}
+}
+
+class TestExchange extends PaperExchange {
+	readonly submitted: Array<MarketOrder> = [];
+	readonly canceled: Array<string> = [];
+	openOrders: Array<OrderReport> = [];
+	failure: "none" | "lost-request" | "lost-response" = "none";
+	onSubmit: () => void = () => {};
+
+	override async submitOrder(order: MarketOrder): Promise<OrderReport> {
+		this.submitted.push(order);
+		this.onSubmit();
+		if (this.failure === "lost-request") {
+			throw new Error("timeout");
+		}
+		const report = await super.submitOrder(order);
+		if (this.failure === "lost-response") {
+			throw new Error("timeout");
+		}
+		return report;
+	}
+
+	override async getOpenOrders(): Promise<Array<OrderReport>> {
+		return this.openOrders;
+	}
+
+	override async cancelOrder(_instrumentId: string, clientOrderId: string): Promise<void> {
+		this.canceled.push(clientOrderId);
+	}
+}
+
+function setUp(strategyOverrides: Partial<Strategy> = {}) {
+	const clock = { time: START, now: () => clock.time };
+	const config = parseTradingAccountConfig({
+		id: "test",
+		mode: "paper",
+		strategy: { kind: "fixed-weight", interval: "1d", weights: WEIGHTS },
+		risk: {},
+		execution: {},
+		paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.0005" },
+	});
+	const marketData = new TestMarketData({
+		instruments: SYNTHETIC_INSTRUMENTS,
+		seed: 1,
+		spreadRate: 0.0002,
+		clock,
+	});
+	const store = new MemoryAccountStore();
+	const exchange = new TestExchange({
+		marketData,
+		store: new MemoryPaperStore(),
+		...config.paper,
+	});
+	const strategy = { ...createStrategy(config.strategy), ...strategyOverrides };
+	const createEngine = () =>
+		new AccountEngine({ config, strategy, marketData, exchange, store, clock });
+	const statuses = () => [...store.orders.values()].map((order) => order.status);
+	return { clock, marketData, store, exchange, engine: createEngine(), createEngine, statuses };
+}
+
+describe("rebalancing", () => {
+	it("moves the account to the target portfolio", async () => {
+		const { engine, exchange, statuses } = setUp();
+		await engine.tick();
+		const { equity, cash, positions } = await exchange.getSnapshot();
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		expect([...positions.keys()]).toEqual(["BTC-USDT", "ETH-USDT", "SOL-USDT"]);
+		expect(cash.div(equity).toNumber()).toBeCloseTo(0.5545, 3);
+		expect(equity.lt(10_000)).toBe(true);
+	});
+
+	it("decides once per closed candle, also after a restart", async () => {
+		const { engine, createEngine, clock, store, exchange } = setUp();
+		await engine.tick();
+		clock.time += 3_600_000;
+		await createEngine().tick();
+		expect(store.cycles.size).toBe(1);
+		expect(exchange.submitted).toHaveLength(3);
+		clock.time += DAY_MS;
+		await engine.tick();
+		expect(store.cycles.size).toBe(2);
+	});
+
+	it("does not trade when the strategy targets an unknown instrument", async () => {
+		const { engine, exchange, store } = setUp({
+			decide: () => ({ targets: new Map([["DOGE-USDT", 0.1]]), state: null }),
+		});
+		await expect(engine.tick()).rejects.toThrow("outside its universe");
+		expect(exchange.submitted).toEqual([]);
+		expect(store.cycles.size).toBe(0);
+	});
+
+	it("blocks targets above the risk limits", async () => {
+		const { engine, statuses } = setUp({
+			decide: () => ({ targets: new Map([["BTC-USDT", 0.5]]), state: null }),
+		});
+		await engine.tick();
+		expect(statuses()).toEqual(["blocked"]);
+	});
+});
+
+describe("unknown order outcomes", () => {
+	it("finds an order whose response was lost, without sending it again", async () => {
+		const { engine, exchange, clock, statuses } = setUp();
+		exchange.failure = "lost-response";
+		await engine.tick();
+		expect(statuses()).toEqual(["unknown", "planned", "planned"]);
+
+		exchange.failure = "none";
+		clock.time += 60_000;
+		await engine.tick();
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		const ids = exchange.submitted.map((order) => order.clientOrderId);
+		expect(new Set(ids).size).toBe(ids.length);
+	});
+
+	it("waits before it gives up on an order the exchange never received", async () => {
+		const { engine, exchange, clock, statuses } = setUp();
+		exchange.failure = "lost-request";
+		await engine.tick();
+		exchange.failure = "none";
+		clock.time += 60_000;
+		await engine.tick();
+		expect(statuses()).toEqual(["unknown", "planned", "planned"]);
+		clock.time += 120_000;
+		await engine.tick();
+		expect(statuses()).toEqual(["rejected", "filled", "filled"]);
+	});
+
+	it("recovers an order that was recorded just before a crash", async () => {
+		const { engine, createEngine, store, exchange, clock, statuses } = setUp();
+		exchange.failure = "lost-response";
+		await engine.tick();
+		const [order] = store.getOrdersByStatus(["unknown"]);
+		if (order) {
+			store.saveOrder({ ...order, status: "submitting", reason: null });
+		}
+		exchange.failure = "none";
+		clock.time += 1000;
+		await createEngine().tick();
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+	});
+});
+
+describe("stale data", () => {
+	it("holds orders back while quotes are stale and drops them when the plan is old", async () => {
+		const { engine, marketData, exchange, clock, statuses } = setUp();
+		marketData.quoteDelayMs = 60_000;
+		await engine.tick();
+		expect(statuses()).toEqual(["planned", "planned", "planned"]);
+		clock.time += 3_600_001;
+		marketData.quoteDelayMs = 0;
+		await engine.tick();
+		expect(statuses()).toEqual(["expired", "expired", "expired"]);
+		expect(exchange.submitted).toEqual([]);
+	});
+});
+
+describe("daily loss limit", () => {
+	it("blocks opening orders until the next UTC day", async () => {
+		const { engine, marketData, clock, store, statuses } = setUp();
+		await engine.tick();
+		marketData.priceFactor = 0.85;
+		clock.time += 3_600_000;
+		await engine.tick();
+		expect(store.getRiskDay()?.lossLimitHit).toBe(true);
+		expect(store.events.filter((event) => event.type === "daily-loss-limit-hit")).toHaveLength(1);
+
+		store.cycles.clear();
+		await engine.tick();
+		expect(statuses()).toContain("blocked");
+		expect(statuses()).not.toContain("planned");
+
+		clock.time += DAY_MS;
+		await engine.tick();
+		expect(store.getRiskDay()?.lossLimitHit).toBe(false);
+	});
+});
+
+describe("kill switch", () => {
+	it("stops the remaining orders of a tick in progress", async () => {
+		const { engine, exchange, statuses } = setUp();
+		exchange.onSubmit = () => {
+			engine.engageKillSwitch("test");
+		};
+		await engine.tick();
+		expect(statuses()).toEqual(["filled", "blocked", "blocked"]);
+	});
+
+	it("cancels opening orders and keeps protective ones", async () => {
+		const { engine, exchange } = setUp();
+		const report = {
+			instrumentId: "BTC-USDT",
+			status: "open" as const,
+			filledQuantity: new Decimal(0),
+			averagePrice: null,
+			fee: new Decimal(0),
+			reason: null,
+		};
+		exchange.openOrders = [
+			{ ...report, clientOrderId: "opening", reduceOnly: false },
+			{ ...report, clientOrderId: "protective", reduceOnly: true },
+		];
+		await engine.cancelOpeningOrders();
+		expect(exchange.canceled).toEqual(["opening"]);
+	});
+
+	it("flattens every position and does not reopen on the next candle", async () => {
+		const { engine, exchange, clock } = setUp();
+		await engine.tick();
+		await expect(engine.flatten()).rejects.toThrow("engaged kill switch");
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		expect((await exchange.getSnapshot()).positions.size).toBe(0);
+
+		clock.time += DAY_MS;
+		await engine.tick();
+		expect((await exchange.getSnapshot()).positions.size).toBe(0);
+
+		engine.releaseKillSwitch("test");
+		clock.time += DAY_MS;
+		await engine.tick();
+		expect((await exchange.getSnapshot()).positions.size).toBe(3);
+	});
+});

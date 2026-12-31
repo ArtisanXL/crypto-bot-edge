@@ -1,0 +1,13 @@
+{
+	"name": "@crypto-bot-edge/backtest",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"start": "node src/main.ts",
+		"test": "vp test run"
+	},
+	"dependencies": {
+		"@crypto-bot-edge/core": "workspace:*",
+		"@crypto-bot-edge/exchanges": "workspace:*"
+	}
+}

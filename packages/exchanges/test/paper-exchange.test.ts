@@ -1,0 +1,85 @@
+import type { Instrument, MarketData, OrderSide } from "@crypto-bot-edge/core";
+import { Decimal } from "@crypto-bot-edge/core";
+import { describe, expect, it } from "vite-plus/test";
+import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
+
+function createExchange(marketType: Instrument["marketType"] = "spot") {
+	const marketData: MarketData = {
+		getInstruments: async (ids) =>
+			ids.map((id) => ({
+				id,
+				marketType,
+				tickSize: new Decimal("0.5"),
+				lotSize: new Decimal("0.01"),
+				minNotional: new Decimal(10),
+			})),
+		getCandles: async () => [],
+		getQuotes: async (ids) =>
+			ids.map((instrumentId) => ({
+				instrumentId,
+				bid: new Decimal(99),
+				ask: new Decimal(101),
+				timestamp: 0,
+			})),
+	};
+	const exchange = new PaperExchange({
+		marketData,
+		store: new MemoryPaperStore(),
+		initialCash: new Decimal(1000),
+		feeRate: new Decimal("0.001"),
+		slippageRate: new Decimal("0.001"),
+	});
+	let sequence = 0;
+	const submit = async (side: OrderSide, quantity: string, clientOrderId?: string) => {
+		sequence += 1;
+		return exchange.submitOrder({
+			clientOrderId: clientOrderId ?? `order-${sequence}`,
+			instrumentId: "X",
+			side,
+			quantity: new Decimal(quantity),
+			reduceOnly: false,
+		});
+	};
+	return { exchange, submit };
+}
+
+describe("PaperExchange", () => {
+	it("charges spread, slippage and fees on both sides", async () => {
+		const { exchange, submit } = createExchange();
+		const buy = await submit("buy", "2");
+		expect(buy.averagePrice?.toString()).toBe("101.5");
+		expect(buy.fee.toString()).toBe("0.203");
+		const held = await exchange.getSnapshot();
+		expect(held.cash.toString()).toBe("796.797");
+		expect(held.equity.toString()).toBe("996.797");
+
+		const sell = await submit("sell", "2");
+		expect(sell.averagePrice?.toString()).toBe("98.5");
+		const flat = await exchange.getSnapshot();
+		expect(flat.cash.toString()).toBe("993.6");
+		expect(flat.positions.size).toBe(0);
+	});
+
+	it("executes a repeated client order id once", async () => {
+		const { exchange, submit } = createExchange();
+		const first = await submit("buy", "1", "same");
+		expect(await submit("buy", "1", "same")).toEqual(first);
+		expect((await exchange.getSnapshot()).positions.get("X")?.toString()).toBe("1");
+	});
+
+	it.each([
+		["buy", "0.015", "invalid-lot-size"],
+		["buy", "0.05", "below-min-notional"],
+		["buy", "10", "insufficient-cash"],
+		["sell", "1", "insufficient-position"],
+	] as const)("rejects %s %s with %s", async (side, quantity, reason) => {
+		const { exchange, submit } = createExchange();
+		expect(await submit(side, quantity)).toMatchObject({ status: "rejected", reason });
+		expect((await exchange.getSnapshot()).cash.toString()).toBe("1000");
+	});
+
+	it("rejects perpetuals", async () => {
+		const { submit } = createExchange("perpetual");
+		expect(await submit("buy", "1")).toMatchObject({ reason: "perpetuals-not-supported" });
+	});
+});

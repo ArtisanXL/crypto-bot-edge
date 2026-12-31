@@ -11,3 +11,8 @@ The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready
 ### Domain docs
 
 Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
+## Commands
+
+- `pnpm check` verifies formatting, lint and types; `pnpm format` fixes formatting. `pnpm test` runs all tests; add `--filter <package>` as in `pnpm --filter @crypto-bot-edge/core test` for one package.
+- `pnpm deploy:dry-run` validates the Worker bundle. Never deploy without `--mode paper`.

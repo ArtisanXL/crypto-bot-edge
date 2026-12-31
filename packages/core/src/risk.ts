@@ -1,0 +1,154 @@
+import { Decimal, ZERO } from "./decimal.ts";
+import type { AccountSnapshot, OrderSide } from "./exchange.ts";
+import type { Instrument, Quote } from "./market.ts";
+import { midPrice } from "./market.ts";
+
+export interface RiskLimits {
+	/** Largest absolute position value per instrument, as a fraction of equity. */
+	maxPositionWeight: Decimal;
+	/** Largest sum of absolute position values, as a fraction of equity. */
+	maxGrossExposure: Decimal;
+	/** Largest fall in equity since the start of the UTC day, as a fraction. */
+	maxDailyLoss: Decimal;
+	/** Oldest quote that may back an opening order, in milliseconds. */
+	maxQuoteAgeMs: number;
+}
+
+export interface RiskContext {
+	limits: RiskLimits;
+	snapshot: AccountSnapshot;
+	instruments: ReadonlyMap<string, Instrument>;
+	/** Must cover the ordered instrument and every open position. */
+	quotes: ReadonlyMap<string, Quote>;
+	now: number;
+	killSwitchEngaged: boolean;
+	dailyLossLimitHit: boolean;
+	hasUnresolvedOrders: boolean;
+}
+
+export type RiskRejection =
+	| "kill-switch"
+	| "daily-loss-limit"
+	| "unresolved-orders"
+	| "stale-quote"
+	| "no-equity"
+	| "invalid-quantity"
+	| "not-reducing"
+	| "short-spot"
+	| "max-position-weight"
+	| "max-gross-exposure";
+
+export type RiskVerdict =
+	| { approved: true; reducing: boolean }
+	| { approved: false; reason: RiskRejection; retryable: boolean };
+
+const RETRYABLE: ReadonlySet<RiskRejection> = new Set(["unresolved-orders", "stale-quote"]);
+
+function reject(reason: RiskRejection): RiskVerdict {
+	return { approved: false, reason, retryable: RETRYABLE.has(reason) };
+}
+
+function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
+	return (
+		quote !== undefined &&
+		quote.bid.gt(0) &&
+		quote.ask.gte(quote.bid) &&
+		Math.abs(context.now - quote.timestamp) <= context.limits.maxQuoteAgeMs
+	);
+}
+
+/**
+ * Checks one order against actual positions. Reducing orders always pass, so that
+ * no limit can trap the account in a position. An order marked reduce-only that would
+ * not reduce the actual position is refused.
+ */
+export function evaluateOrder(
+	order: { instrumentId: string; side: OrderSide; quantity: Decimal; reduceOnly: boolean },
+	context: RiskContext,
+): RiskVerdict {
+	const { limits, snapshot, quotes } = context;
+	if (!order.quantity.isFinite() || order.quantity.lte(0)) {
+		return reject("invalid-quantity");
+	}
+	const position = snapshot.positions.get(order.instrumentId) ?? ZERO;
+	const delta = order.side === "buy" ? order.quantity : order.quantity.neg();
+	if (position.times(delta).lt(0) && delta.abs().lte(position.abs())) {
+		return { approved: true, reducing: true };
+	}
+	if (order.reduceOnly) {
+		return reject("not-reducing");
+	}
+
+	if (context.killSwitchEngaged) {
+		return reject("kill-switch");
+	}
+	if (context.dailyLossLimitHit) {
+		return reject("daily-loss-limit");
+	}
+	if (context.hasUnresolvedOrders) {
+		return reject("unresolved-orders");
+	}
+	if (snapshot.equity.lte(0)) {
+		return reject("no-equity");
+	}
+
+	const projected = new Map(snapshot.positions).set(order.instrumentId, position.plus(delta));
+	if (
+		context.instruments.get(order.instrumentId)?.marketType !== "perpetual" &&
+		position.plus(delta).lt(0)
+	) {
+		return reject("short-spot");
+	}
+
+	let gross = ZERO;
+	for (const [instrumentId, quantity] of projected) {
+		const quote = quotes.get(instrumentId);
+		if (!isFresh(quote, context)) {
+			return reject("stale-quote");
+		}
+		const value = quantity.abs().times(midPrice(quote));
+		if (
+			instrumentId === order.instrumentId &&
+			value.gt(snapshot.equity.times(limits.maxPositionWeight))
+		) {
+			return reject("max-position-weight");
+		}
+		gross = gross.plus(value);
+	}
+	if (gross.gt(snapshot.equity.times(limits.maxGrossExposure))) {
+		return reject("max-gross-exposure");
+	}
+	return { approved: true, reducing: false };
+}
+
+export interface RiskDay {
+	/** UTC calendar day, `YYYY-MM-DD`. */
+	day: string;
+	startEquity: string;
+	lastEquity: string;
+	/** Stays true until the next UTC day, even if equity recovers. */
+	lossLimitHit: boolean;
+}
+
+/** Records equity for a UTC day. A new day starts from the last equity seen before it. */
+export function markRiskDay(
+	previous: RiskDay | null,
+	day: string,
+	equity: Decimal,
+	maxDailyLoss: Decimal,
+): RiskDay {
+	const current = previous?.day === day ? previous : null;
+	const startEquity = new Decimal(
+		current?.startEquity ?? previous?.lastEquity ?? equity.toString(),
+	);
+	const loss = startEquity.minus(equity);
+	return {
+		day,
+		startEquity: startEquity.toString(),
+		lastEquity: equity.toString(),
+		lossLimitHit:
+			(current?.lossLimitHit ?? false) ||
+			equity.lte(0) ||
+			loss.gte(startEquity.times(maxDailyLoss)),
+	};
+}

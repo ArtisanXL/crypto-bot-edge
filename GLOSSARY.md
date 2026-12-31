@@ -1,0 +1,92 @@
+# Crypto Bot Edge
+
+An automated crypto trading bot for a single owner. It turns strategy decisions into risk-checked orders on one or more exchanges.
+
+## Language
+
+### Deciding
+
+**Strategy**:
+A rule that turns closed candles into a target portfolio. It never creates orders.
+_Avoid_: Bot, algorithm, signal
+
+**Universe**:
+The fixed set of instruments a strategy may hold.
+_Avoid_: Watchlist, symbols
+
+**Trend basket**:
+A strategy idea that holds a basket of coins, each only while it is trending. Also called "trend bucket" by the owner.
+_Avoid_: Trend-strength buckets
+
+**Target portfolio**:
+The weights, as fractions of equity, that a strategy wants to hold. Whatever is not listed is held as cash.
+_Avoid_: Signal, allocation
+
+**Closed candle**:
+A candle whose full interval has passed in UTC. It is the only price history a strategy may see.
+_Avoid_: Bar, current candle
+
+**Cycle**:
+One decision, for one closed candle, together with the orders planned from it. A flatten is also a cycle.
+_Avoid_: Run, rebalance job
+
+### Trading
+
+**Trading account**:
+One isolated pool of funds on one exchange, traded by exactly one strategy. On OKX it is a sub-account.
+_Avoid_: Account (when it could mean the owner's login), wallet, portfolio
+
+**Instrument**:
+One tradable market on an exchange, either spot or perpetual.
+_Avoid_: Coin, pair, symbol
+
+**Opening order**:
+An order that creates or enlarges a position.
+_Avoid_: Entry, buy
+
+**Reducing order**:
+An order that shrinks a position and cannot reverse it.
+_Avoid_: Exit, sell
+
+**Unresolved order**:
+An order whose final outcome on the exchange is not known yet.
+_Avoid_: Pending order, failed order
+
+### Protecting
+
+**Risk layer**:
+The single check that every order passes immediately before submission.
+_Avoid_: Risk manager, validator
+
+**Daily loss limit**:
+The largest fall in equity allowed since the start of the UTC day. Once hit, opening orders stay blocked until the next UTC day.
+_Avoid_: Stop loss
+
+**Kill switch**:
+An owner-controlled state that cancels and blocks opening orders. Positions and protective stops stay in place.
+_Avoid_: Emergency stop, pause
+
+**Flatten**:
+An owner command that engages the kill switch and then closes every position.
+_Avoid_: Kill, liquidate, panic sell
+
+**Protective stop**:
+A reducing order that rests on the exchange and works while the bot is down.
+_Avoid_: Stop loss (when it means the daily loss limit)
+
+### Modes
+
+**Backtest**:
+A strategy run over historical or synthetic prices with a simulated clock.
+
+**Paper**:
+Trading in real time with simulated funds in our own simulator, including fees and slippage.
+_Avoid_: Demo, testnet
+
+**Exchange demo**:
+The exchange's own simulated environment, used only to test the connection to it.
+_Avoid_: Paper
+
+**Live**:
+Trading real funds.
+_Avoid_: Production
