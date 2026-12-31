@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import type { Strategy } from "@crypto-bot-edge/core";
-import { DAY_MS, parseTradingAccountConfig } from "@crypto-bot-edge/core";
+import { DAY_MS, Decimal, parseTradingAccountConfig } from "@crypto-bot-edge/core";
 import { describe, expect, it } from "vite-plus/test";
 import { runBacktest, runBuyAndHold, simulate } from "../src/backtest.ts";
 import type { Dataset } from "../src/dataset.ts";
 import { datasetSchema } from "../src/dataset.ts";
+import { parseRegistration } from "../src/registration.ts";
+import { createTrendBasketConfig } from "../src/report.ts";
 
 const file = new URL("../fixtures/made-up-prices.json", import.meta.url);
 const fixture = datasetSchema.parse(JSON.parse(readFileSync(file, "utf8")));
@@ -246,33 +248,33 @@ function monthlyOptions(missing: ReadonlyArray<number>) {
 	};
 }
 
-describe("a monthly universe in a backtest", () => {
-	/** Selects the two instruments with the highest volume, whatever their age. */
-	const holdsSelection: Strategy = {
-		...followsYesterday,
-		universe: {
-			kind: "monthly",
-			rule: {
-				size: 2,
-				quoteAsset: "USDT",
-				minListedDays: 0,
-				volumeDays: 3,
-				medianVolumeAbove: 1,
-				exclusions: { reviewedOn: "2025-01-01", assets: new Map() },
-			},
+/** Selects the two instruments with the highest volume, whatever their age. */
+const volumeRanked: Strategy = {
+	...followsYesterday,
+	universe: {
+		kind: "monthly",
+		rule: {
+			size: 2,
+			quoteAsset: "USDT",
+			minListedDays: 0,
+			volumeDays: 3,
+			medianVolumeAbove: 1,
+			exclusions: { reviewedOn: "2025-01-01", assets: new Map() },
 		},
-		decide: ({ universe }) => ({ targets: new Map(universe.map((id) => [id, 0.2])), state: null }),
-	};
+	},
+	decide: ({ universe }) => ({ targets: new Map(universe.map((id) => [id, 0.2])), state: null }),
+};
 
+describe("a monthly universe in a backtest", () => {
 	it("holds the instruments that had the highest volume before the month", async () => {
-		const { cycles } = await simulate(monthlyOptions([]), holdsSelection);
+		const { cycles } = await simulate(monthlyOptions([]), volumeRanked);
 		expect(cycles).toHaveLength(14);
 		expect(Object.keys(cycles[0]?.targets ?? {})).toEqual(["NEXT-USDT", "GONE-USDT"]);
 	});
 
 	it("leaves the slot of a settled instrument empty and keeps trading the other", async () => {
 		const options = monthlyOptions(daysFrom(16, 14));
-		const { cycles, settlements } = await simulate(options, holdsSelection);
+		const { cycles, settlements } = await simulate(options, volumeRanked);
 		expect(settlements.map(({ instrumentId }) => instrumentId)).toEqual(["GONE-USDT"]);
 		expect(cycles).toHaveLength(14);
 		expect(Object.keys(cycles.at(-1)?.targets ?? {})).toEqual(["NEXT-USDT"]);
@@ -343,7 +345,8 @@ describe("the drawdown limit in a backtest", () => {
 	it("records the first breach at the second reading", async () => {
 		expect(await runBacktest(crashOptions())).toMatchObject({
 			drawdownLimitHitAt: "2025-01-06T23:59:00.000Z",
-			blockedOrRejectedCount: 0,
+			blockedOrders: 0,
+			rejectedOrders: 0,
 		});
 		expect((await runBacktest(haltedOptions(12, []))).drawdownLimitHitAt).toBeNull();
 	});
@@ -367,6 +370,186 @@ describe("the drawdown limit in a backtest", () => {
 				.filter(({ createdAt }) => createdAt > crashDay + DAY_MS)
 				.map(({ side, instrumentId, status }) => `${side} ${instrumentId} ${status}`),
 		).toContain("buy KEPT-USDT filled");
+	});
+});
+
+describe("the daily loss limit in a backtest", () => {
+	it("blocks buys on the day of a crash and is counted", async () => {
+		const base = haltedOptions(12, []);
+		const crashDay = Date.UTC(2025, 0, 6);
+		const dataset = datasetSchema.parse({
+			...base.dataset,
+			instruments: base.dataset.instruments.map((item) => ({
+				...item,
+				fillVolumes: item.fillVolumes.map((volume) =>
+					volume[0] < crashDay ? volume : [volume[0], "10", "10"],
+				),
+				candles: item.candles.map((candle) =>
+					candle[0] < crashDay ? candle : [candle[0], 1, 1, 1, 1, 1000, 1000],
+				),
+			})),
+		});
+		const run = async (maxDailyLoss: string) => {
+			const limited = parseTradingAccountConfig({
+				id: "test",
+				mode: "paper",
+				strategy: { kind: "fixed-weight", interval: "1d", weights: { "GONE-USDT": 0.4 } },
+				risk: { maxPositionWeight: "0.5", maxDailyLoss },
+				execution: { cashBuffer: "0" },
+				paper: { initialCash: "100", feeRate: "0", slippageRate: "0" },
+			});
+			const { orders, result } = await simulate({
+				...base,
+				config: limited,
+				dataset,
+				orderMinimum: "5",
+			});
+			return {
+				blocked: result.blockedOrders,
+				orders: orders.map(({ status, reason, createdAt }) => [
+					new Date(createdAt).getUTCDate(),
+					status,
+					reason,
+				]),
+			};
+		};
+		expect(await run("0.03")).toEqual({
+			blocked: 1,
+			orders: [
+				[2, "filled", null],
+				[6, "blocked", "daily-loss-limit"],
+				[7, "filled", null],
+			],
+		});
+		expect((await run("1")).blocked).toBe(0);
+	});
+});
+
+describe("a delayed backtest", () => {
+	const trends = datasetSchema.parse(
+		JSON.parse(readFileSync(new URL("../fixtures/made-up-trends.json", import.meta.url), "utf8")),
+	);
+
+	it("trades every target one day later, exits and reselections included", async () => {
+		const registration = parseRegistration(
+			readFileSync(new URL("../registrations/trend-basket.json", import.meta.url), "utf8"),
+		);
+		const config = createTrendBasketConfig(registration, registration.costPerSide.deciding);
+		const period = {
+			config,
+			dataset: trends,
+			orderMinimum: "5",
+			from: Date.UTC(2024, 6, 1),
+			to: Date.UTC(2024, 9, 15),
+		};
+		const prompt = await simulate(period);
+		const late = await simulate({ ...period, delayDays: 1 });
+		const decisions = ({ cycles }: typeof late, shift: number) =>
+			cycles.map(({ targets, createdAt }) => ({ targets, time: createdAt + shift }));
+		expect(decisions(late, 0)).toEqual(decisions(prompt, DAY_MS).slice(0, -1));
+		const held = prompt.cycles.map(({ targets }) => Object.keys(targets));
+		const exits = held.filter((ids, index) => held[index - 1]?.some((id) => !ids.includes(id)));
+		expect(exits.length).toBeGreaterThan(0);
+	});
+
+	it("reselects and closes one day later", async () => {
+		const surge = Date.UTC(2024, 7, 15);
+		const dataset = {
+			...trends,
+			instruments: trends.instruments.map((item) => ({
+				...item,
+				candles: item.candles.map((candle) =>
+					item.id === "THIN-USDT" && candle[0] >= surge ? candle.with(6, 1e12) : candle,
+				),
+			})),
+		};
+		const { universe } = volumeRanked;
+		if (universe.kind !== "monthly") {
+			throw new Error("Expected a monthly universe");
+		}
+		const holdsFour: Strategy = {
+			...volumeRanked,
+			universe: { kind: "monthly", rule: { ...universe.rule, size: 4 } },
+		};
+		const run = async (delayDays: number) => {
+			const { cycles, orders } = await simulate(
+				{
+					...options("0.001", datasetSchema.parse(dataset)),
+					from: Date.UTC(2024, 7, 28),
+					to: Date.UTC(2024, 8, 6),
+					delayDays,
+				},
+				holdsFour,
+			);
+			const entry = cycles.find(({ targets }) => "THIN-USDT" in targets);
+			const exit = orders.findLast(({ instrumentId }) => instrumentId === "GONE-USDT");
+			expect(exit).toMatchObject({ side: "sell", status: "filled" });
+			return [entry, exit].map((item) => new Date(item?.createdAt ?? 0).toISOString());
+		};
+		expect(await run(0)).toEqual(["2024-09-01T00:35:00.000Z", "2024-09-01T00:35:00.000Z"]);
+		expect(await run(1)).toEqual(["2024-09-02T00:35:00.000Z", "2024-09-02T00:35:00.000Z"]);
+	});
+
+	it("refuses a delay that is not a number of whole days", async () => {
+		await expect(simulate({ ...options(), delayDays: 0.5 })).rejects.toThrow("whole days");
+		await expect(simulate({ ...options(), delayDays: -1 })).rejects.toThrow("whole days");
+	});
+});
+
+describe("the details of a result", () => {
+	it("splits the profit by coin, settlements included", async () => {
+		const { result } = await simulate(haltedOptions(14, daysFrom(5, 25)));
+		expect(result.byInstrument).toEqual({
+			"GONE-USDT": { netProfit: "-2.04", fees: "0.04", tradeCount: 1 },
+			"KEPT-USDT": { netProfit: "-0.02", fees: "0.02", tradeCount: 1 },
+		});
+		expect(result.tradeCount).toBe(2);
+	});
+
+	it("counts fees and slippage as cost drag", async () => {
+		const base = haltedOptions(5, []);
+		const paper = { ...base.config.paper, slippageRate: new Decimal("0.01") };
+		const { result } = await simulate({
+			...base,
+			orderMinimum: "5",
+			config: { ...base.config, paper },
+		});
+		expect(result.finalEquity).toBe("99.56");
+		expect(result.costDrag).toBeCloseTo(((0.4404 / 99.5596) * 365) / 4, 8);
+		expect(result.turnover).toBeCloseTo(((40.4 / 99.5596) * 365) / 4, 8);
+	});
+
+	it("values the positions at the daily low for the pessimistic drawdown", async () => {
+		const base = haltedOptions(5, []);
+		const lowDay = Date.UTC(2025, 0, 3);
+		const dataset = datasetSchema.parse({
+			...base.dataset,
+			instruments: base.dataset.instruments.map((item) => ({
+				...item,
+				candles: item.candles.map((candle) => (candle[0] === lowDay ? candle.with(3, 1) : candle)),
+			})),
+		});
+		const { result } = await simulate({ ...base, dataset });
+		expect(result.maxDrawdown).toBeCloseTo(0.0004, 10);
+		expect(result.pessimisticDrawdown).toBeCloseTo(0.2004, 10);
+	});
+
+	it("counts a change that waits for the order minimum once", async () => {
+		const waitingDays = new Set([2, 3, 4, 7, 8]);
+		const { result, orders } = await simulate(haltedOptions(12, []), {
+			...followsYesterday,
+			universe: { kind: "fixed", instrumentIds: ["KEPT-USDT"] },
+			decide: ({ candleOpenTime }) => {
+				const isLong = waitingDays.has(new Date(candleOpenTime + DAY_MS).getUTCDate());
+				return {
+					targets: new Map(isLong ? [["KEPT-USDT", 0.1]] : []),
+					longModelCounts: new Map([["KEPT-USDT", isLong ? 1 : 0]]),
+					state: null,
+				};
+			},
+		});
+		expect(orders).toEqual([]);
+		expect(result).toMatchObject({ changesDelayedByMinimum: 2, timeInvested: 0 });
 	});
 });
 
