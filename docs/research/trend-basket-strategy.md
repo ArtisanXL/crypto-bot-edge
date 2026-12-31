@@ -127,6 +127,8 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 
 ## 5. Backtest plan (ours)
 
+The values that decide the outcome, and the list of known delisted pairs, are fixed in the [run registration](../../apps/backtest/registrations/trend-basket.json). They may not change after the first run on real data.
+
 **Baselines.** Same coins, dates, timing and costs:
 
 1. Buy and hold Bitcoin.

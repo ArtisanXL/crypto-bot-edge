@@ -8,6 +8,7 @@
 	},
 	"dependencies": {
 		"@crypto-bot-edge/core": "workspace:*",
-		"@crypto-bot-edge/exchanges": "workspace:*"
+		"@crypto-bot-edge/exchanges": "workspace:*",
+		"zod": "^4.6.7"
 	}
 }
