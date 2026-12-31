@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Strategy } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal, parseTradingAccountConfig } from "@crypto-bot-edge/core";
 import { describe, expect, it } from "vite-plus/test";
-import { runBacktest, runBuyAndHold, simulate } from "../src/backtest.ts";
+import { runBacktest, simulate } from "../src/backtest.ts";
 import type { Dataset } from "../src/dataset.ts";
 import { datasetSchema } from "../src/dataset.ts";
 import { parseRegistration } from "../src/registration.ts";
@@ -567,12 +567,6 @@ describe("a backtest on recorded candles", () => {
 		expect(expensive.netReturn).toBeLessThan(cheap.netReturn);
 	});
 
-	it("buys the benchmark once", async () => {
-		const benchmark = await runBuyAndHold(options());
-		expect(benchmark.tradeCount).toBe(2);
-		expect(benchmark.averageExposure).toBeGreaterThan(0.95);
-	});
-
 	it("decides once per day, at 00:35 UTC only", async () => {
 		const { cycles, orders } = await simulate(options(), followsYesterday);
 		expect(cycles).toHaveLength(39);
@@ -607,15 +601,11 @@ describe("a backtest on recorded candles", () => {
 		expect(cycles.filter(({ targets }) => !("BTC-USDT" in targets))).toHaveLength(2);
 		const complete = await runBacktest(options());
 		expect(result.maxDrawdown).toBeCloseTo(complete.maxDrawdown, 2);
-
-		const benchmark = await runBuyAndHold(options("0.001", gapped));
-		expect(benchmark.tradeCount).toBe(2);
 	});
 
 	it("refuses data that is not a fixture", async () => {
 		const real: Dataset = { ...fixture, kind: "archive" };
 		await expect(runBacktest(options("0.001", real))).rejects.toThrow("Only fixture datasets");
-		await expect(runBuyAndHold(options("0.001", real))).rejects.toThrow("Only fixture datasets");
 	});
 
 	it("refuses a dataset with candles out of order or not at midnight", () => {

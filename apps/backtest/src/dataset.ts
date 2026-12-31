@@ -1,8 +1,16 @@
 import type { CandidateList, UniverseCandidate } from "@crypto-bot-edge/core";
-import { DAY_MS, Decimal } from "@crypto-bot-edge/core";
+import {
+	DAY_MS,
+	Decimal,
+	selectUniverse,
+	TREND_BASKET_UNIVERSE_RULE,
+	utcMonthStart,
+} from "@crypto-bot-edge/core";
 import type { RecordedInstrument } from "@crypto-bot-edge/exchanges";
 import { MAX_MISSING_CANDLES } from "@crypto-bot-edge/exchanges";
 import { z } from "zod";
+
+export const BITCOIN = "BTC-USDT";
 
 const time = z.int().positive();
 const price = z.number().positive();
@@ -103,4 +111,14 @@ export function listCandidates(
 		candidates: recorded.filter((candidate) => !isDelisted(candidate)),
 		unavailable: recorded.filter(isDelisted).map(({ instrumentId }) => instrumentId),
 	};
+}
+
+/**
+ * The universe that the monthly rule selects for the month of `from`, UTC epoch ms, from the
+ * highest to the lowest volume. The trend basket starts with the same instruments.
+ */
+export function selectFirstUniverse(dataset: Dataset, from: number): ReadonlyArray<string> {
+	const monthStart = utcMonthStart(from);
+	const { candidates } = listCandidates(dataset.instruments, monthStart);
+	return selectUniverse(candidates, monthStart, TREND_BASKET_UNIVERSE_RULE).universe;
 }

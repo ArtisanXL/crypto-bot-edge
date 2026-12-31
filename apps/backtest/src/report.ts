@@ -1,7 +1,9 @@
-import type { TradingAccountConfig } from "@crypto-bot-edge/core";
+import type { Strategy, TradingAccountConfig } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal, parseTradingAccountConfig, utcDay } from "@crypto-bot-edge/core";
 import type { BacktestResult } from "./backtest.ts";
 import { simulate } from "./backtest.ts";
+import type { Baseline } from "./baselines.ts";
+import { createBaselines } from "./baselines.ts";
 import type { Dataset } from "./dataset.ts";
 import type { PeriodMetrics } from "./metrics.ts";
 import { measure } from "./metrics.ts";
@@ -26,19 +28,35 @@ export interface ReportInput {
 	to: number;
 }
 
-export interface RunReport extends VariantSettings {
-	variant: Variant["variant"];
+interface RunSettings {
 	/** Fee, half-spread and slippage together, as a fraction of the traded value. */
 	costPerSide: number;
 	/** Whole days by which every target is late. */
 	delayDays: number;
 	config: TradingAccountConfig;
+}
+
+interface RunOutcome extends RunSettings {
 	result: BacktestResult;
 	/**
 	 * The part from the registered start of the recent period on, with equity and peak rebased.
 	 * Null when the run ends before it.
 	 */
 	recent: PeriodMetrics | null;
+}
+
+export interface RunReport extends VariantSettings, RunOutcome {
+	variant: Variant["variant"];
+}
+
+export interface BaselineReport extends Omit<RunOutcome, "config"> {
+	baseline: Baseline["baseline"];
+	/** The instruments held, or null when the universe is reselected monthly like the primary's. */
+	fixedUniverse: Baseline["fixedUniverse"];
+	/** Smallest order value for every instrument, in USDT. */
+	orderMinimum: string;
+	/** Without the strategy, because `baseline` names it. */
+	config: Omit<TradingAccountConfig, "strategy">;
 }
 
 export interface Report {
@@ -52,12 +70,14 @@ export interface Report {
 	orderMinimum: string;
 	/** Different strategy rules tried. Other costs, the delay and the order minimum do not count. */
 	variantsTried: number;
-	/** The daily loss limit is always enforced. A breach of the drawdown limit is only recorded. */
+	/** For every run. A breach of the drawdown limit is only recorded. */
 	drawdownLimitEnforced: false;
 	/** The primary variant. Only the run at the deciding cost without a delay is judged. */
 	runs: Array<RunReport>;
 	/** Other variants at the deciding cost. They are for information and never affect the outcome. */
 	informationalRuns: Array<RunReport>;
+	/** Other strategies to compare with, at the deciding cost and without a daily loss limit. */
+	baselines: Array<BaselineReport>;
 }
 
 /** The account of the registered trend basket. The drawdown limit is off in every backtest. */
@@ -80,26 +100,50 @@ export function createTrendBasketConfig(
 	});
 }
 
-async function runVariant(
+async function runStrategy(
 	{ dataset, registration, from, to }: ReportInput,
-	{ strategy, ...variant }: Variant,
-	{ costPerSide, delayDays }: Pick<RunReport, "costPerSide" | "delayDays">,
-): Promise<RunReport> {
-	const config = createTrendBasketConfig(registration, costPerSide);
-	const { orderMinimum } = variant;
+	strategy: Strategy,
+	orderMinimum: string,
+	{ costPerSide, delayDays, config }: RunSettings,
+): Promise<RunOutcome> {
 	const { result, history } = await simulate(
 		{ config, dataset, orderMinimum, from, to, delayDays },
 		strategy,
 	);
 	const recentFrom = Date.parse(registration.criteria.recentPeriodFrom.value);
 	const recent = measure(history, { from: recentFrom });
-	return { ...variant, costPerSide, delayDays, config, result, recent };
+	return { costPerSide, delayDays, config, result, recent };
+}
+
+async function runVariant(
+	input: ReportInput,
+	{ strategy, ...variant }: Variant,
+	{ costPerSide, delayDays }: Pick<RunReport, "costPerSide" | "delayDays">,
+): Promise<RunReport> {
+	const config = createTrendBasketConfig(input.registration, costPerSide);
+	const settings = { costPerSide, delayDays, config };
+	return { ...variant, ...(await runStrategy(input, strategy, variant.orderMinimum, settings)) };
+}
+
+async function runBaselines(input: ReportInput): Promise<Array<BaselineReport>> {
+	const { dataset, registration, from } = input;
+	const costPerSide = registration.costPerSide.deciding;
+	const orderMinimum = registration.orderMinimum.value;
+	const primaryConfig = createTrendBasketConfig(registration, costPerSide);
+	const reports: Array<BaselineReport> = [];
+	for (const { strategy, config, ...baseline } of createBaselines(dataset, primaryConfig, from)) {
+		const settings = { costPerSide, delayDays: 0, config };
+		const outcome = await runStrategy(input, strategy, orderMinimum, settings);
+		const { strategy: _, ...account } = config;
+		reports.push({ ...baseline, orderMinimum, ...outcome, config: account });
+	}
+	return reports;
 }
 
 /**
  * Runs the primary variant at every registered cost, and once more at the deciding cost with all
- * targets one day late. Then runs each informational variant at the deciding cost. The same input
- * always gives the same report.
+ * targets one day late. Then runs each informational variant and each baseline at the deciding cost.
+ * The same input always gives the same report.
  */
 export async function createReport(input: ReportInput): Promise<Report> {
 	const { dataset, registration, from, to } = input;
@@ -131,5 +175,6 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		drawdownLimitEnforced: false,
 		runs,
 		informationalRuns,
+		baselines: await runBaselines(input),
 	};
 }

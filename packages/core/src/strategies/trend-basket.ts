@@ -94,6 +94,17 @@ function annualizedVolatility(candles: ReadonlyArray<Candle>): number | null {
 	return Math.sqrt((squares / (returns.length - 1)) * 365);
 }
 
+/**
+ * Target weight of a coin when `longShare` of its models are long: that share of its slot, times
+ * `min(0.25 / volatility, 1)`. Null while there are too few closes for a volatility.
+ */
+function sizedWeight(candles: ReadonlyArray<Candle>, longShare: number): number | null {
+	const volatility = annualizedVolatility(candles);
+	return volatility === null
+		? null
+		: (longShare / BASKET_SIZE) * Math.min(VOLATILITY_TARGET / volatility, 1);
+}
+
 function countLongModels({ stops }: InstrumentState): number {
 	return stops.filter((stop) => stop !== null).length;
 }
@@ -150,13 +161,44 @@ export function createTrendBasketStrategy({
 				if (current) {
 					states.set(instrumentId, current);
 				}
-				const volatility = annualizedVolatility(connected);
-				if (longModels > 0 && volatility !== null) {
-					const share = longModels / lookbacks.length / BASKET_SIZE;
-					targets.set(instrumentId, share * Math.min(VOLATILITY_TARGET / volatility, 1));
+				const weight = sizedWeight(connected, longModels / lookbacks.length);
+				if (longModels > 0 && weight !== null) {
+					targets.set(instrumentId, weight);
 				}
 			}
 			return { targets, longModelCounts, state: Object.fromEntries(states) };
+		},
+	};
+}
+
+/**
+ * Baseline without a trend filter: the trend basket as if all its trend models were always long.
+ * The weight of a coin is `(1 / 12) * min(0.25 / volatility, 1)`. Universe, volatility and the
+ * handling of gaps are those of the trend basket. The whole position counts as one long model.
+ */
+export function createVolatilityBasketStrategy(): Strategy {
+	return {
+		id: "volatility-basket",
+		version: "1",
+		parameters: {
+			basketSize: BASKET_SIZE,
+			maxMissingDays: MAX_MISSING_DAYS,
+			volatilityDays: VOLATILITY_DAYS,
+			volatilityTarget: VOLATILITY_TARGET,
+		},
+		interval: "1d",
+		universe: { kind: "monthly", rule: TREND_BASKET_UNIVERSE_RULE },
+		history: { withState: VOLATILITY_DAYS + 1, withoutState: VOLATILITY_DAYS + 1 },
+		decide: ({ universe, candles }) => {
+			const targets = new Map<string, number>();
+			for (const instrumentId of universe) {
+				const weight = sizedWeight(connectedCandles(candles.get(instrumentId) ?? []), 1);
+				if (weight !== null) {
+					targets.set(instrumentId, weight);
+				}
+			}
+			const longModelCounts = new Map(universe.map((id) => [id, targets.has(id) ? 1 : 0]));
+			return { targets, longModelCounts, state: null };
 		},
 	};
 }

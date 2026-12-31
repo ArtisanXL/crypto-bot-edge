@@ -1,13 +1,7 @@
 import type { Strategy } from "@crypto-bot-edge/core";
-import {
-	createTrendBasketStrategy,
-	selectUniverse,
-	TREND_BASKET_LOOKBACKS,
-	TREND_BASKET_UNIVERSE_RULE,
-	utcMonthStart,
-} from "@crypto-bot-edge/core";
+import { createTrendBasketStrategy, TREND_BASKET_LOOKBACKS } from "@crypto-bot-edge/core";
 import type { Dataset } from "./dataset.ts";
-import { listCandidates } from "./dataset.ts";
+import { selectFirstUniverse } from "./dataset.ts";
 import type { Registration } from "./registration.ts";
 
 /** Shortest lookback of the variant with long lookbacks, in days. */
@@ -61,10 +55,8 @@ export function createFixedUniverseVariant(
 	registration: Registration,
 	from: number,
 ): Variant {
-	const monthStart = utcMonthStart(from);
-	const { candidates } = listCandidates(dataset.instruments, monthStart);
-	const { universe } = selectUniverse(candidates, monthStart, TREND_BASKET_UNIVERSE_RULE);
-	return createVariant("fixed-universe", registration, { fixedUniverse: universe });
+	const fixedUniverse = selectFirstUniverse(dataset, from);
+	return createVariant("fixed-universe", registration, { fixedUniverse });
 }
 
 /** Each differs from the primary in one setting. None of them affects the outcome. */

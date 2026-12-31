@@ -16,10 +16,12 @@ const input = {
 	to: Date.UTC(2025, 6, 1),
 };
 
+const fullReport = createReport(input);
+
 describe("the report on the primary variant", () => {
 	let report: Report;
 	beforeAll(async () => {
-		report = await createReport(input);
+		report = await fullReport;
 	});
 
 	it("covers three costs per side, and a run with every target one day late", () => {
@@ -86,7 +88,7 @@ describe("the informational variants", () => {
 	let report: Report;
 	let primary: RunReport | undefined;
 	beforeAll(async () => {
-		report = await createReport(input);
+		report = await fullReport;
 		primary = report.runs.find((run) => run.costPerSide === 0.002 && run.delayDays === 0);
 	});
 
@@ -124,6 +126,42 @@ describe("the informational variants", () => {
 		const run = report.informationalRuns.find(({ variant }) => variant === "no-order-minimum");
 		expect(primary?.result.changesDelayedByMinimum).toBeGreaterThan(0);
 		expect(run?.result.changesDelayedByMinimum).toBe(0);
+	});
+});
+
+describe("the baselines", () => {
+	let report: Report;
+	beforeAll(async () => {
+		report = await fullReport;
+	});
+
+	it("are four, at the deciding cost and with the order minimum of the primary", () => {
+		const coins = ["BTC-USDT", "ETH-USDT", "GONE-USDT", "SOL-USDT", "THIN-USDT"];
+		expect(
+			report.baselines.map(({ baseline, fixedUniverse }) => [baseline, fixedUniverse?.toSorted()]),
+		).toEqual([
+			["hold-bitcoin", ["BTC-USDT"]],
+			["hold-basket", coins],
+			["volatility-basket", undefined],
+			["single-model", undefined],
+		]);
+		const primary = report.runs.find((run) => run.costPerSide === 0.002 && run.delayDays === 0);
+		for (const { config, costPerSide, delayDays, orderMinimum } of report.baselines) {
+			expect([costPerSide, delayDays, orderMinimum]).toEqual([0.002, 0, "5"]);
+			expect(config.paper).toEqual(primary?.config.paper);
+		}
+	});
+
+	it("have the same metrics as the primary, the recent period included", () => {
+		for (const { result, recent } of report.baselines) {
+			expect(result).toMatchObject({ firstDay: "2024-07-01", lastDay: "2025-06-30" });
+			expect(Object.keys(result.byYear)).toEqual(["2024", "2025"]);
+			expect(recent).toMatchObject({ firstDay: "2025-04-01", lastDay: "2025-06-30" });
+		}
+	});
+
+	it("do not count as variants", () => {
+		expect(report.variantsTried).toBe(3);
 	});
 });
 
