@@ -25,7 +25,7 @@ pnpm check           # format, lint, types
 pnpm test
 pnpm backtest --from 2025-01-01 --days 365 --seed 1
 pnpm deploy:dry-run  # build and validate without uploading
-pnpm dev             # copy apps/bot/.dev.vars.example to apps/bot/.dev.vars first
+pnpm dev             # copy apps/bot/.dev.vars.example to apps/bot/.dev.vars and set a token first
 ```
 
 ## API
