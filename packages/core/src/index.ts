@@ -9,3 +9,5 @@ export * from "./store.ts";
 export * from "./strategies/fixed-weight.ts";
 export * from "./strategy.ts";
 export * from "./time.ts";
+export * from "./universe.ts";
+export * from "./universe-exclusions.ts";
