@@ -68,6 +68,14 @@ _Avoid_: Pending order, failed order
 A position with a zero target that is too small for the exchange to accept a sell order.
 _Avoid_: Leftover, residue
 
+**Halted instrument**:
+An instrument that cannot be traded in a backtest because its newest daily candle or its trades in the fill window are missing. It keeps its last price. After eight missing daily candles in a row it counts as delisted.
+_Avoid_: Frozen (which is the engine's response to a missing candle), suspended
+
+**Settlement**:
+The forced close of a position in a delisted instrument at a loss, made by the simulated exchange and not by an order.
+_Avoid_: Liquidation, sale
+
 ### Protecting
 
 **Risk layer**:

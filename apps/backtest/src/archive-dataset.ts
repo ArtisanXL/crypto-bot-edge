@@ -1,11 +1,10 @@
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
+import { MAX_MISSING_CANDLES } from "@crypto-bot-edge/exchanges";
 import type { ArchiveCandle } from "./archive.ts";
 import type { Dataset } from "./dataset.ts";
 
 type Instrument = Dataset["instruments"][number];
 
-/** Longest run of missing days, in days, after which a pair is still the same instrument. */
-const MAX_MISSING_DAYS = 7;
 const QUOTE_ASSET = "USDT";
 
 /** The smallest power of ten that every value is a multiple of, at most 1. */
@@ -60,7 +59,7 @@ export function toInstruments(
 	for (const candle of traded) {
 		const missingDays = (candle.openTime - previous) / DAY_MS - 1;
 		const isReused = previous < reusedAt && candle.openTime >= reusedAt;
-		if (missingDays > MAX_MISSING_DAYS || isReused) {
+		if (missingDays > MAX_MISSING_CANDLES || isReused) {
 			groups.push([]);
 		}
 		groups.at(-1)?.push(candle);
