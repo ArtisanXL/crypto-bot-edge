@@ -22,20 +22,35 @@ export function zip(text: string): Uint8Array {
 	return Buffer.concat([local, content, entry, end]);
 }
 
-/** Rows of consecutive UTC days, in the column order of the archive. */
-export function candleRows(firstDay: string, days: number, trades = 9): string {
-	return Array.from({ length: days }, (_, index) => {
-		const time = Date.parse(firstDay) + index * DAY_MS;
-		return `${time},1.50000000,2.00000000,1.25000000,1.75000000,40.50000000,${time + DAY_MS - 1},70.25000000,${trades},20.0,35.0,0\n`;
-	}).join("");
+interface RowValues {
+	/** Length of the candle in ms. */
+	length?: number;
+	close?: string;
+	baseVolume?: string;
+	quoteVolume?: string;
+	trades?: number;
 }
 
-export function monthlyPath(symbol: string, month: string): string {
-	return `monthly/klines/${symbol}/1d/${symbol}-1d-${month}.zip`;
+/** One row in the column order of the archive. */
+export function candleRow(time: number, values: RowValues = {}): string {
+	const { length = DAY_MS, close = "1.75000000", trades = 9 } = values;
+	const { baseVolume = "40.50000000", quoteVolume = "70.25000000" } = values;
+	return `${time},1.50000000,2.00000000,1.25000000,${close},${baseVolume},${time + length - 1},${quoteVolume},${trades},20.0,35.0,0\n`;
 }
 
-export function dailyPath(symbol: string, day: string): string {
-	return `daily/klines/${symbol}/1d/${symbol}-1d-${day}.zip`;
+/** Rows of consecutive UTC days. */
+export function candleRows(firstDay: string, days: number, values: RowValues = {}): string {
+	return Array.from({ length: days }, (_, index) =>
+		candleRow(Date.parse(firstDay) + index * DAY_MS, values),
+	).join("");
+}
+
+export function monthlyPath(symbol: string, month: string, interval = "1d"): string {
+	return `monthly/klines/${symbol}/${interval}/${symbol}-${interval}-${month}.zip`;
+}
+
+export function dailyPath(symbol: string, day: string, interval = "1d"): string {
+	return `daily/klines/${symbol}/${interval}/${symbol}-${interval}-${day}.zip`;
 }
 
 /** Daily files for consecutive UTC days, with one candle each. */

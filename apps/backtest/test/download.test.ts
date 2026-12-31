@@ -7,6 +7,7 @@ import { datasetSchema } from "../src/dataset.ts";
 import { downloadDataset } from "../src/download.ts";
 import {
 	archiveServer,
+	candleRow,
 	candleRows,
 	dailyFiles,
 	dailyPath,
@@ -36,10 +37,12 @@ const download = async (
 	server: ArchiveServer,
 	lastDay: string,
 	reusedTickers: ReadonlyMap<string, string> = new Map(),
+	firstDay = `${lastDay.slice(0, 7)}-01`,
 ) =>
 	downloadDataset({
 		cacheDirectory: path.join(directory, "cache"),
 		output: output(),
+		firstDay,
 		lastDay,
 		reusedTickers,
 		request: server.request,
@@ -107,7 +110,9 @@ describe("a dataset from the archive", () => {
 
 	it("treats days without trades as missing", async () => {
 		const rows =
-			candleRows("2025-01-01", 1) + candleRows("2025-01-02", 8, 0) + candleRows("2025-01-10", 1);
+			candleRows("2025-01-01", 1) +
+			candleRows("2025-01-02", 8, { trades: 0 }) +
+			candleRows("2025-01-10", 1);
 		await download(archiveServer([[january, zip(rows)]]), "2025-01-10");
 		expect(openTimes()).toEqual([[Date.parse("2025-01-01")], [Date.parse("2025-01-10")]]);
 	});
@@ -132,12 +137,204 @@ describe("a dataset from the archive", () => {
 		rmSync(directory, { recursive: true });
 		await expect(
 			download(archiveServer([[january, row("1735693200000000")]]), "2025-01-01"),
-		).rejects.toThrow("Unexpected daily candle");
+		).rejects.toThrow("Unexpected 1d candle");
 		expect(existsSync(output())).toBe(false);
 	});
 });
 
+const LIQUID = { quoteVolume: "2000001.5" };
+const FIVE_MINUTES = 300_000;
+
+/** 5-minute rows from 00:00 to 00:35 UTC, each with its own base volume from 1 to 8. */
+const fillRows = (day: string, trades = 9) =>
+	Array.from({ length: 8 }, (_, index) =>
+		candleRow(Date.parse(day) + index * FIVE_MINUTES, {
+			length: FIVE_MINUTES,
+			baseVolume: `${index + 1}.50000000`,
+			quoteVolume: "30.25000000",
+			trades,
+		}),
+	).join("");
+
+/** The rows of `fillRows` that open from 00:05 to 00:30 UTC. */
+const fillVolumes = (day: string) =>
+	["2.50000000", "3.50000000", "4.50000000", "5.50000000", "6.50000000", "7.50000000"].map(
+		(baseVolume, index) => [
+			Date.parse(day) + (index + 1) * FIVE_MINUTES,
+			baseVolume,
+			"30.25000000",
+		],
+	);
+
+const daily = (symbol: string, rows: string) =>
+	[monthlyPath(symbol, "2024-01"), zip(rows)] as const;
+const fillsOf = (symbol: string, ...days: Array<string>) =>
+	[monthlyPath(symbol, "2025-01", "5m"), zip(days.map((day) => fillRows(day)).join(""))] as const;
+
+const downloadPeriod = async (server: ArchiveServer, firstDay: string, lastDay: string) =>
+	download(server, lastDay, new Map(), firstDay);
+
+const hashOf = async (...days: Array<string>) => {
+	rmSync(directory, { recursive: true, force: true });
+	const server = archiveServer([
+		daily("BTCUSDT", candleRows("2024-01-01", 367)),
+		fillsOf("BTCUSDT", ...days),
+	]);
+	return (await download(server, "2025-01-01")).sha256;
+};
+
+const movesOf = async (...closes: Array<string>) => {
+	const rows = closes.map((close, index) =>
+		candleRow(Date.parse("2025-01-01") + index * DAY_MS, { close }),
+	);
+	const server = archiveServer([[january, zip(rows.join(""))]]);
+	return (await download(server, `2025-01-0${closes.length}`)).extremeMoves;
+};
+
+describe("candles of the fill window", () => {
+	it("are kept for Bitcoin and every coin that was selected in any month", async () => {
+		const days = ["2025-01-30", "2025-01-31"];
+		const symbols = ["BTCUSDT", "FIRSTUSDT", "LATERUSDT", "SMALLUSDT", "USDCUSDT"];
+		const server = archiveServer([
+			daily("BTCUSDT", candleRows("2024-01-01", 398)),
+			daily("FIRSTUSDT", candleRows("2024-01-01", 366, LIQUID) + candleRows("2025-01-01", 32)),
+			daily("LATERUSDT", candleRows("2024-01-20", 379, LIQUID)),
+			daily("SMALLUSDT", candleRows("2024-01-01", 398, { quoteVolume: "2000000" })),
+			daily("USDCUSDT", candleRows("2024-01-01", 398, LIQUID)),
+			...symbols.flatMap((symbol) => [
+				[monthlyPath(symbol, "2024-12", "5m"), zip(fillRows("2024-12-31"))] as const,
+				fillsOf(symbol, ...days),
+				[dailyPath(symbol, "2025-01-31", "5m"), zip(fillRows("2025-01-31"))] as const,
+				[dailyPath(symbol, "2025-02-01", "5m"), zip(fillRows("2025-02-01"))] as const,
+				[dailyPath(symbol, "2025-02-02", "5m"), zip(fillRows("2025-02-02"))] as const,
+			]),
+		]);
+		const summary = await downloadPeriod(server, "2025-01-30", "2025-02-01");
+
+		const selected = ["BTC-USDT", "FIRST-USDT", "LATER-USDT"];
+		expect(summary.fillInstruments).toEqual(selected);
+		expect(summary.fillGaps).toEqual([]);
+		const expected = [...days, "2025-02-01"].flatMap(fillVolumes);
+		for (const { id, fillVolumes: kept } of readInstruments()) {
+			expect(kept).toEqual(selected.includes(id) ? expected : []);
+		}
+		const files = server.requested.filter((file) => file.includes("/5m/"));
+		expect(files.filter((file) => /SMALL|USDC|2024-12|2025-01-31|2025-02-02/u.test(file))).toEqual(
+			[],
+		);
+	});
+
+	it("are reported as gaps on days without trades in the window", async () => {
+		const server = archiveServer([
+			daily("BTCUSDT", candleRows("2024-01-01", 373)),
+			[
+				monthlyPath("BTCUSDT", "2025-01", "5m"),
+				zip(
+					fillRows("2025-01-02") +
+						fillRows("2025-01-03", 0) +
+						candleRow(Date.parse("2025-01-04T00:35:00Z"), { length: FIVE_MINUTES }) +
+						fillRows("2025-01-05"),
+				),
+			],
+		]);
+		const { fillGaps } = await downloadPeriod(server, "2025-01-01", "2025-01-07");
+		expect(fillGaps).toEqual([
+			{ instrumentId: "BTC-USDT", firstMissingDay: "2025-01-01", days: 1 },
+			{ instrumentId: "BTC-USDT", firstMissingDay: "2025-01-03", days: 2 },
+			{ instrumentId: "BTC-USDT", firstMissingDay: "2025-01-06", days: 2 },
+		]);
+	});
+
+	it("are reported as a gap when a coin is selected after its last trade or Bitcoin is absent", async () => {
+		const server = archiveServer([
+			daily("DEADUSDT", candleRows("2023-12-01", 390, LIQUID)),
+			daily("OTHERUSDT", candleRows("2025-01-01", 2)),
+		]);
+		const summary = await downloadPeriod(server, "2025-01-01", "2025-01-02");
+		expect(summary.fillGaps).toEqual([
+			{ instrumentId: "BTC-USDT", firstMissingDay: "2025-01-01", days: 2 },
+			{ instrumentId: "DEAD-USDT", firstMissingDay: "2025-01-01", days: 1 },
+		]);
+	});
+
+	it("belong only to the instrument that traded then when a ticker was reused", async () => {
+		const server = archiveServer([
+			daily("LUNAUSDT", candleRows("2024-01-01", 370, LIQUID) + candleRows("2025-01-06", 2)),
+			fillsOf("LUNAUSDT", "2025-01-04", "2025-01-06"),
+		]);
+		await download(server, "2025-01-07", new Map([["LUNAUSDT", "2025-01-06"]]));
+		expect(readInstruments().map(({ fillVolumes: kept }) => kept)).toEqual([
+			fillVolumes("2025-01-04"),
+			[],
+		]);
+	});
+
+	it("give the same dataset hash for the same files and another one for other files", async () => {
+		const first = await hashOf("2025-01-01");
+		expect(await hashOf("2025-01-01")).toBe(first);
+		expect(await hashOf("2025-01-02")).not.toBe(first);
+	});
+
+	it("must match their checksum, or no dataset is written", async () => {
+		const server = archiveServer(
+			[daily("BTCUSDT", candleRows("2024-01-01", 367)), fillsOf("BTCUSDT", "2025-01-01")],
+			{ [`${monthlyPath("BTCUSDT", "2025-01", "5m")}.CHECKSUM`]: wrong },
+		);
+		await expect(download(server, "2025-01-01")).rejects.toThrow("checksum");
+		expect(existsSync(output())).toBe(false);
+	});
+});
+
+describe("the download summary", () => {
+	it("holds facts about the data and no strategy result", async () => {
+		const summary = await download(pairWithGap(1), "2025-01-06");
+		expect(Object.keys(summary).toSorted()).toEqual([
+			"endedOneDayEarly",
+			"extremeMoves",
+			"fillGaps",
+			"fillInstruments",
+			"firstDay",
+			"instruments",
+			"lastDay",
+			"pairs",
+			"sha256",
+			"tradedOnLastDay",
+		]);
+	});
+});
+
+describe("extreme daily moves", () => {
+	it("lists a close that more than triples or falls by more than a factor of three", async () => {
+		expect(await movesOf("1", "3.1", "1")).toEqual([
+			{
+				instrumentId: "ABC-USDT",
+				fromDay: "2025-01-01",
+				toDay: "2025-01-02",
+				fromClose: 1,
+				toClose: 3.1,
+			},
+			{
+				instrumentId: "ABC-USDT",
+				fromDay: "2025-01-02",
+				toDay: "2025-01-03",
+				fromClose: 3.1,
+				toClose: 1,
+			},
+		]);
+	});
+
+	it("does not list smaller moves or a move of exactly three times", async () => {
+		expect(await movesOf("1", "2.9", "1", "3", "1")).toEqual([]);
+	});
+});
+
 describe("a download that fails", () => {
+	it("refuses a period that ends before it starts", async () => {
+		await expect(downloadPeriod(pairWithGap(1), "2025-01-07", "2025-01-06")).rejects.toThrow(
+			"before it starts",
+		);
+	});
+
 	it("writes no dataset when a checksum is wrong or missing", async () => {
 		const files = [[january, zip(candleRows("2025-01-01", 31))]] as const;
 		for (const reply of [wrong, missing]) {

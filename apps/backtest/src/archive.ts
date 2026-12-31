@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { crc32, inflateRawSync } from "node:zlib";
 import { DAY_MS } from "@crypto-bot-edge/core";
+import { FILL_CANDLE_MS } from "@crypto-bot-edge/exchanges";
 
 const BASE_URL = "https://data.binance.vision/data/spot";
 /** The storage bucket behind the archive, which can list its files. */
@@ -14,6 +15,10 @@ const END_OF_DIRECTORY_LENGTH = 22;
 /** Archive times above this are in microseconds: as milliseconds they would be after the year 5000. */
 const MICROSECOND_THRESHOLD = 1e14;
 
+/** Candle lengths in ms, by their name in the archive. */
+const INTERVALS = { "1d": DAY_MS, "5m": FILL_CANDLE_MS } as const;
+export type ArchiveInterval = keyof typeof INTERVALS;
+
 export interface TradingDay {
 	/** UTC epoch ms, always 00:00 UTC. */
 	openTime: number;
@@ -21,7 +26,10 @@ export interface TradingDay {
 }
 
 /** One row of the archive. Prices and volumes keep the decimals of the file. */
-export interface ArchiveCandle extends TradingDay {
+export interface ArchiveCandle {
+	/** UTC epoch ms, inclusive. */
+	openTime: number;
+	trades: number;
 	/** Prices are in the quote asset. */
 	open: string;
 	high: string;
@@ -64,8 +72,8 @@ export function readZippedText(bytes: Uint8Array): string {
 	return content.toString("utf8");
 }
 
-/** Reads a daily candle file of the archive. */
-export function parseDailyCandles(csv: string): Array<ArchiveCandle> {
+/** Reads a candle file of the archive. Throws when a candle does not open on its interval. */
+export function parseCandles(csv: string, interval: ArchiveInterval): Array<ArchiveCandle> {
 	return csv
 		.split("\n")
 		.filter((line) => /^\d/u.test(line))
@@ -78,8 +86,8 @@ export function parseDailyCandles(csv: string): Array<ArchiveCandle> {
 			const isDecimal = [open, high, low, close, baseVolume, quoteVolume].every((value) =>
 				/^\d+(\.\d+)?$/u.test(value),
 			);
-			if (openTime % DAY_MS !== 0 || !Number.isInteger(trades) || !isDecimal) {
-				throw new Error(`Unexpected daily candle: ${line}`);
+			if (openTime % INTERVALS[interval] !== 0 || !Number.isInteger(trades) || !isDecimal) {
+				throw new Error(`Unexpected ${interval} candle: ${line}`);
 			}
 			return { openTime, open, high, low, close, baseVolume, quoteVolume, trades };
 		});

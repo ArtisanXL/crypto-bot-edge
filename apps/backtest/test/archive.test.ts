@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { checkPair } from "../src/archive-coverage.ts";
-import { fetchArchiveFile, parseDailyCandles, readZippedText } from "../src/archive.ts";
+import { fetchArchiveFile, parseCandles, readZippedText } from "../src/archive.ts";
 
 const pair = {
 	symbol: "ABCUSDT",
@@ -46,10 +46,10 @@ describe("archive files", () => {
 	});
 
 	it("reads microseconds and refuses a candle that does not open at midnight", () => {
-		expect(parseDailyCandles(row("1735689600000000"))).toMatchObject([
+		expect(parseCandles(row("1735689600000000"), "1d")).toMatchObject([
 			{ openTime: 1_735_689_600_000, trades: 7 },
 		]);
-		expect(() => parseDailyCandles(row("1735689600001"))).toThrow("Unexpected daily candle");
+		expect(() => parseCandles(row("1735689600001"), "1d")).toThrow("Unexpected 1d candle");
 	});
 });
 

@@ -68,3 +68,11 @@ export function toInstruments(
 		return toInstrument(index === 0 ? base : `${base}:${utcDay(listedAt)}`, listedAt, group);
 	});
 }
+
+/** Turns 5-minute candles into the volumes of a dataset. Candles without trades are left out. */
+export function toFillVolumes(candles: ReadonlyArray<ArchiveCandle>): Instrument["fillVolumes"] {
+	return candles
+		.filter(({ trades }) => trades > 0)
+		.toSorted((left, right) => left.openTime - right.openTime)
+		.map(({ openTime, baseVolume, quoteVolume }) => [openTime, baseVolume, quoteVolume]);
+}
