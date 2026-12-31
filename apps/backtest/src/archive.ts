@@ -14,8 +14,10 @@ const DIRECTORY_ENTRY = 0x02_01_4b_50;
 const END_OF_DIRECTORY_LENGTH = 22;
 /** Archive times above this are in microseconds: as milliseconds they would be after the year 5000. */
 const MICROSECOND_THRESHOLD = 1e14;
-/** The archive counts volumes in units of 1e-8 with 64 bits, so larger amounts lose this much. */
+/** The archive counts volumes in units of 1e-8 as signed 64-bit numbers, so overflows lose this. */
 const VOLUME_OVERFLOW = new Decimal(2).pow(64).div(1e8);
+/** No volume that overflowed is further from zero than this. */
+const LARGEST_OVERFLOWED = VOLUME_OVERFLOW.div(2);
 
 /** Candle lengths in ms, by their name in the archive. */
 const INTERVALS = { "1d": DAY_MS, "5m": FILL_CANDLE_MS } as const;
@@ -84,7 +86,8 @@ type Volumes = Pick<ArchiveCandle, "high" | "low" | "baseVolume" | "quoteVolume"
 /**
  * Adds back what a base volume lost by overflowing. The average price of a candle, its quote volume
  * divided by its base volume, lies between its low and its high. When the published volume breaks
- * that and exactly one number of overflows satisfies it, that one is used. Returns null otherwise.
+ * that and exactly one number of overflows satisfies it, that one is used. Returns null for a good
+ * volume and for one that overflows do not explain.
  */
 function restoreBaseVolume({ high, low, baseVolume, quoteVolume }: Volumes): string | null {
 	const base = Number(baseVolume);
@@ -93,6 +96,9 @@ function restoreBaseVolume({ high, low, baseVolume, quoteVolume }: Volumes): str
 		return null;
 	}
 	const published = new Decimal(baseVolume);
+	if (published.abs().gt(LARGEST_OVERFLOWED)) {
+		return null;
+	}
 	const smallest = new Decimal(quoteVolume).div(high);
 	const largest = new Decimal(quoteVolume).div(low);
 	const overflows = Decimal.max(1, smallest.minus(published).div(VOLUME_OVERFLOW).ceil());
@@ -122,8 +128,8 @@ function parseCandle(line: string, interval: ArchiveInterval): ArchiveCandle | n
 }
 
 /**
- * Reads a candle file of the archive. Throws when a candle does not open on its interval or has
- * values that make no sense.
+ * Reads a candle file of the archive. Throws when a candle does not open on its interval, or when a
+ * value is not a number or stays negative. Other volumes that do not fit the prices are kept.
  */
 export function parseCandles(csv: string, interval: ArchiveInterval): Array<ArchiveCandle> {
 	const unexpected: Array<string> = [];

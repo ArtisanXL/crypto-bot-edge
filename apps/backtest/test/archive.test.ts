@@ -63,6 +63,8 @@ describe("archive files", () => {
 		});
 		const [beyond] = parseCandles(overflowedRow("15532559262.90448384", "100000000"), "1d");
 		expect(beyond?.baseVolume).toBe("200000000000");
+		const roundedAtHigh = overflowedRow("200000000000.00000000", "120000000.00000001");
+		expect(parseCandles(roundedAtHigh, "1d")[0]?.baseVolume).toBe("200000000000.00000000");
 		const [usual] = parseCandles(overflowedRow("200000000000.00000000", "100000000"), "1d");
 		expect(usual?.baseVolume).toBe("200000000000.00000000");
 		expect(usual).not.toHaveProperty("publishedBaseVolume");

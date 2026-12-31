@@ -42,7 +42,7 @@ export interface DownloadOptions {
 }
 
 /** A base volume that had overflowed in the archive. */
-export interface RepairedVolume {
+export interface RestoredVolume {
 	symbol: string;
 	interval: ArchiveInterval;
 	/** ISO 8601 in UTC. */
@@ -71,7 +71,7 @@ export interface DownloadSummary {
 	/** Days on which one of them has no candles with trades from 00:05 to 00:35 UTC. */
 	fillGaps: Array<FillGap>;
 	/** Used candles whose base volume differs from the archive. */
-	repairedVolumes: Array<RepairedVolume>;
+	restoredVolumes: Array<RestoredVolume>;
 	/** Moves to check by hand before any result is calculated. */
 	extremeMoves: Array<ExtremeMove>;
 }
@@ -127,7 +127,8 @@ async function mapInParallel<T, R>(
  * Downloads the daily spot candles of every USDT pair in the archive, delisted ones included,
  * and the 5-minute candles of the fill window for each instrument that was ever selected.
  * Writes them as one dataset. An older dataset is removed first, and any failure throws before
- * the new one is written. Unexpected candles are collected, so that one error names them all.
+ * the new one is written. Unexpected candles of the same interval are
+ * collected, so that one error names them all.
  */
 export async function downloadDataset(options: DownloadOptions): Promise<DownloadSummary> {
 	const { cacheDirectory, output, firstDay, lastDay, request, retryDelayMs } = options;
@@ -171,7 +172,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		});
 	};
 
-	const repairedVolumes: Array<RepairedVolume> = [];
+	const restoredVolumes: Array<RestoredVolume> = [];
 	const problems: Array<string> = [];
 	const throwProblems = () => {
 		if (problems.length > 0) {
@@ -218,7 +219,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		});
 		for (const { openTime, baseVolume, publishedBaseVolume } of used) {
 			if (publishedBaseVolume !== undefined) {
-				repairedVolumes.push({
+				restoredVolumes.push({
 					symbol,
 					interval,
 					openTime: new Date(openTime).toISOString(),
@@ -300,7 +301,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		endedOneDayEarly: endingOn(Date.parse(lastDay) - DAY_MS),
 		fillInstruments: [...ranges.keys()],
 		fillGaps: findFillGaps(dataset.instruments, ranges),
-		repairedVolumes: repairedVolumes.toSorted((left, right) => {
+		restoredVolumes: restoredVolumes.toSorted((left, right) => {
 			const [a, b] = [left, right].map((item) => item.symbol + item.interval + item.openTime);
 			return (a ?? "") < (b ?? "") ? -1 : 1;
 		}),

@@ -315,7 +315,7 @@ describe("the download summary", () => {
 			"instruments",
 			"lastDay",
 			"pairs",
-			"repairedVolumes",
+			"restoredVolumes",
 			"sha256",
 			"tradedOnLastDay",
 		]);
@@ -327,8 +327,8 @@ describe("volumes that overflowed in the archive", () => {
 
 	it("are restored in the dataset and listed for review", async () => {
 		const rows = candleRows("2025-01-01", 1, OVERFLOWED) + candleRows("2025-01-02", 1);
-		const { repairedVolumes } = await download(archiveServer([[january, zip(rows)]]), "2025-01-02");
-		expect(repairedVolumes).toEqual([
+		const { restoredVolumes } = await download(archiveServer([[january, zip(rows)]]), "2025-01-02");
+		expect(restoredVolumes).toEqual([
 			{
 				symbol: "ABCUSDT",
 				interval: "1d",
