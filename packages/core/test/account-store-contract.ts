@@ -70,7 +70,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getLastPrices()).toEqual({});
 				expect(store.getStrategyState()).toBeNull();
 				expect(store.getExecutedCounts()).toEqual({});
-				expect(store.getLastDecidedCandle()).toBeNull();
+				expect(store.getLastDecisionTime()).toBeNull();
 				expect(store.getLatestCycle()).toBeNull();
 				expect(store.getOrdersByStatus(["planned"])).toEqual([]);
 				expect(store.getRecentOrders(10)).toEqual([]);
@@ -165,28 +165,33 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				store.saveCycle({ cycle, orders, strategyState: createState({ closes: [1, 2] }) });
 			});
 			await access((store) => {
-				expect(store.getLastDecidedCandle()).toBe(cycle.candleOpenTime);
+				expect(store.getLastDecisionTime()).toBe(CREATED_AT);
 				expect(store.getLatestCycle()).toEqual(cycle);
 				expect(store.getOrdersByStatus(["planned"])).toEqual(orders);
 				expect(store.getStrategyState()).toEqual(createState({ closes: [1, 2] }));
 			});
 		});
 
-		it("remembers the last decided candle after a cycle without a candle", async () => {
+		it("remembers the last decision after a cycle without a candle", async () => {
 			const { access } = await open();
 			await access((store) => {
 				store.saveCycle({ cycle: createCycle("first"), orders: [] });
 				store.saveCycle({
-					cycle: { ...createCycle("second"), candleOpenTime: Date.UTC(2026, 0, 2) },
+					cycle: { ...createCycle("second"), createdAt: CREATED_AT + 1 },
 					orders: [],
 				});
 				store.saveCycle({
-					cycle: { ...createCycle("third"), kind: "flatten", candleOpenTime: null },
+					cycle: {
+						...createCycle("third"),
+						kind: "flatten",
+						candleOpenTime: null,
+						createdAt: CREATED_AT + 2,
+					},
 					orders: [],
 				});
 			});
 			await access((store) => {
-				expect(store.getLastDecidedCandle()).toBe(Date.UTC(2026, 0, 2));
+				expect(store.getLastDecisionTime()).toBe(CREATED_AT + 1);
 			});
 		});
 

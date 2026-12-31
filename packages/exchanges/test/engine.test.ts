@@ -261,6 +261,28 @@ describe("a changed strategy", () => {
 		expect(store.cycles.size).toBe(2);
 	});
 
+	it("does not decide twice at one close when the interval gets shorter", async () => {
+		const { engine, createEngine, clock, store } = setUp();
+		await engine.tick();
+		await createEngine({ interval: "4h" }).tick();
+		expect(store.cycles.size).toBe(1);
+		clock.time += 4 * 3_600_000;
+		await createEngine({ interval: "4h" }).tick();
+		expect(store.cycles.size).toBe(2);
+	});
+
+	it("decides the next daily candle when the interval gets longer", async () => {
+		const { createEngine, clock, store } = setUp({ interval: "4h" });
+		clock.time += 12 * 3_600_000;
+		await createEngine().tick();
+		await createEngine({ interval: "1d" }).tick();
+		expect(store.cycles.size).toBe(1);
+		clock.time += 12 * 3_600_000;
+		await createEngine({ interval: "1d" }).tick();
+		expect(store.cycles.size).toBe(2);
+		expect(store.getLatestCycle()?.candleOpenTime).toBe(Date.UTC(2026, 0, 2));
+	});
+
 	it("does not decide a candle again after a flatten", async () => {
 		const { engine, createEngine, store, statuses } = setUp();
 		await engine.tick();
@@ -361,7 +383,7 @@ describe("strategy state and history", () => {
 		});
 	});
 
-	it("accepts the shorter history of a recently listed coin", async () => {
+	it("accepts the shorter history of a recently listed instrument", async () => {
 		const { decideAfterDays, marketData } = setUpHistory();
 		marketData.listedAt = { "SOL-USDT": DAY_ONE - 9 * DAY_MS };
 		expect((await decideAfterDays(0))?.candles).toMatchObject({

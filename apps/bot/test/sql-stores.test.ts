@@ -1,5 +1,5 @@
 import type { MarketData } from "@crypto-bot-edge/core";
-import { Decimal } from "@crypto-bot-edge/core";
+import { Decimal, lastClosedOpenTime } from "@crypto-bot-edge/core";
 import { describeAccountStore } from "@crypto-bot-edge/core/testing";
 import { PaperExchange } from "@crypto-bot-edge/exchanges";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
@@ -72,7 +72,7 @@ it("loads data written by the first release and reads what it lacks as empty", a
 		storage.kv.put("strategy-state", { closes: [1, 2] });
 	});
 	await accessStore((store) => {
-		expect(store.getLastDecidedCandle()).toBe(1_767_225_600_000);
+		expect(store.getLastDecisionTime()).toBe(1_767_312_300_000);
 		expect(store.getLatestCycle()).toEqual(JSON.parse(cycle));
 		expect(store.getOrdersByStatus(["planned"])).toEqual([JSON.parse(order)]);
 		expect(store.getRiskDay()).toEqual(riskDay);
@@ -99,6 +99,26 @@ it("leaves the strategy state and cycle ids of the first release readable for a 
 			version: "1",
 			state: null,
 		});
+	});
+});
+
+it("does not decide a candle again that another version decided before the deploy", async () => {
+	await clearStorage();
+	await accessStorage((storage) => {
+		const createdAt = Date.now();
+		const candleOpenTime = lastClosedOpenTime(createdAt, "1d");
+		const cycle = { id: `fixed-weight@0:${candleOpenTime}`, kind: "rebalance", targets: {} };
+		storage.sql.exec(
+			"INSERT INTO cycles (id, body) VALUES (?, ?)",
+			cycle.id,
+			JSON.stringify({ ...cycle, candleOpenTime, createdAt }),
+		);
+	});
+	await runInDurableObject(ACCOUNT, async (instance) => instance.ensureRunning());
+	await runDurableObjectAlarm(ACCOUNT);
+	await accessStorage((storage) => {
+		expect(storage.kv.get("last-tick")).toMatchObject({ error: null });
+		expect(storage.sql.exec("SELECT id FROM cycles").toArray()).toHaveLength(1);
 	});
 });
 

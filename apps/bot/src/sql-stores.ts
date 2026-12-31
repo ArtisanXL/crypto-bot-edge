@@ -99,14 +99,14 @@ export class SqlAccountStore implements AccountStore {
 		return this.#storage.kv.get<ExecutedCounts>("executed-counts") ?? {};
 	}
 
-	getLastDecidedCandle(): number | null {
+	getLastDecisionTime(): number | null {
 		const [row] = this.#storage.sql
-			.exec<{ candleOpenTime: number }>(
-				`SELECT json_extract(body, '$.candleOpenTime') AS candleOpenTime FROM cycles
-				WHERE candleOpenTime IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+			.exec<{ createdAt: number }>(
+				`SELECT json_extract(body, '$.createdAt') AS createdAt FROM cycles
+				WHERE json_extract(body, '$.candleOpenTime') IS NOT NULL ORDER BY seq DESC LIMIT 1`,
 			)
 			.toArray();
-		return row?.candleOpenTime ?? null;
+		return row?.createdAt ?? null;
 	}
 
 	getLatestCycle(): CycleRecord | null {

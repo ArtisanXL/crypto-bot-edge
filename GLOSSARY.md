@@ -18,6 +18,10 @@ _Avoid_: Watchlist, symbols
 The scheduled rebuild of a universe by a written rule that uses only data available at that moment.
 _Avoid_: Rebalance, coin picking
 
+**Strategy state**:
+What a strategy remembers between decisions. Only the strategy, version and parameters that wrote it may use it, and it can be rebuilt from closed candles.
+_Avoid_: Memory, cache
+
 **Trend basket**:
 A long-only strategy that holds a basket of coins, each only while its trend models are long. Also called "trend bucket" by the owner.
 _Avoid_: Trend-strength buckets

@@ -82,12 +82,16 @@ export type LastPrices = Record<string, LastPrice>;
  */
 export type ExecutedCounts = Record<string, number | null>;
 
-/** Strategy state, bound to the strategy that wrote it. */
-export interface StrategyStateRecord {
+/** Identifies what wrote a strategy state. */
+export interface StrategyBinding {
 	strategyId: string;
 	version: string;
 	/** Hash of the candle interval and the strategy's parameters. */
 	parameterHash: string;
+}
+
+/** Strategy state, bound to the strategy that wrote it. */
+export interface StrategyStateRecord extends StrategyBinding {
 	/**
 	 * Open time (UTC epoch ms) of the newest candle that the state includes, by instrument id.
 	 * It stays behind while an instrument is frozen.
@@ -126,8 +130,8 @@ export interface AccountStore {
 	/** Null without a saved one. State saved before it was bound to a strategy is ignored. */
 	getStrategyState(): StrategyStateRecord | null;
 	getExecutedCounts(): ExecutedCounts;
-	/** Candle open time of the newest cycle that decided one, UTC epoch ms. */
-	getLastDecidedCandle(): number | null;
+	/** Creation time of the newest cycle that decided a candle, UTC epoch ms. */
+	getLastDecisionTime(): number | null;
 	getLatestCycle(): CycleRecord | null;
 	/** Saves everything or, when it throws, nothing. Throws when the cycle already exists. */
 	saveCycle(save: CycleSave): void;
@@ -197,10 +201,10 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone(this.#executedCounts);
 	}
 
-	getLastDecidedCandle(): number | null {
+	getLastDecisionTime(): number | null {
 		return (
 			[...this.cycles.values()].findLast(({ candleOpenTime }) => candleOpenTime !== null)
-				?.candleOpenTime ?? null
+				?.createdAt ?? null
 		);
 	}
 

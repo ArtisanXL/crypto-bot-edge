@@ -13,6 +13,7 @@ import type {
 	ExecutedCounts,
 	LastPrices,
 	OrderRecord,
+	StrategyBinding,
 	StrategyStateRecord,
 } from "./store.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
@@ -255,12 +256,16 @@ export class AccountEngine {
 		const { config, strategy, marketData, store, clock } = this.#deps;
 		const createdAt = clock.now();
 		const candleOpenTime = lastClosedOpenTime(createdAt, strategy.interval);
-		if (candleOpenTime <= (store.getLastDecidedCandle() ?? -Infinity)) {
+		const lastDecisionTime = store.getLastDecisionTime();
+		if (
+			lastDecisionTime !== null &&
+			candleOpenTime <= lastClosedOpenTime(lastDecisionTime, strategy.interval)
+		) {
 			return;
 		}
 		const { universe } = strategy;
 		const lengthMs = intervalMs(strategy.interval);
-		const binding = {
+		const binding: StrategyBinding = {
 			strategyId: strategy.id,
 			version: strategy.version,
 			parameterHash: await hashJson([strategy.interval, strategy.parameters]),
@@ -340,9 +345,7 @@ export class AccountEngine {
 	}
 
 	/** Null when there is no state, or when another strategy, version or configuration wrote it. */
-	#loadStrategyState(
-		binding: Pick<StrategyStateRecord, "strategyId" | "version" | "parameterHash">,
-	): StrategyStateRecord | null {
+	#loadStrategyState(binding: StrategyBinding): StrategyStateRecord | null {
 		const record = this.#deps.store.getStrategyState();
 		const isUsable =
 			record?.strategyId === binding.strategyId &&
