@@ -1,0 +1,13 @@
+{
+	"name": "@crypto-bot-edge/core",
+	"private": true,
+	"type": "module",
+	"exports": "./src/index.ts",
+	"scripts": {
+		"test": "vp test run"
+	},
+	"dependencies": {
+		"decimal.js": "^10.6.0",
+		"zod": "^4.6.7"
+	}
+}

@@ -1,0 +1,24 @@
+{
+	"name": "@crypto-bot-edge/bot",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "cf dev",
+		"build": "cf build --mode paper",
+		"deploy:dry-run": "cf deploy --mode paper --dry-run",
+		"types": "cf workers types",
+		"test": "vp test run"
+	},
+	"dependencies": {
+		"@crypto-bot-edge/core": "workspace:*",
+		"@crypto-bot-edge/exchanges": "workspace:*"
+	},
+	"devDependencies": {
+		"@cloudflare/vite-plugin": "^2.2.3",
+		"@cloudflare/vitest-plugin": "^1.13.2",
+		"cf": "^1.4.0",
+		"vite": "catalog:",
+		"vite-plus": "1.10.0",
+		"vitest": "catalog:"
+	}
+}

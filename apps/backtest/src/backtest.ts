@@ -1,0 +1,151 @@
+import type { Strategy, TradingAccountConfig } from "@crypto-bot-edge/core";
+import {
+	AccountEngine,
+	createStrategy,
+	DAY_MS,
+	Decimal,
+	MemoryAccountStore,
+	utcDay,
+	ZERO,
+} from "@crypto-bot-edge/core";
+import type { SyntheticInstrument } from "@crypto-bot-edge/exchanges";
+import { MemoryPaperStore, PaperExchange, SyntheticMarketData } from "@crypto-bot-edge/exchanges";
+
+const HOUR_MS = 3_600_000;
+/** Fills happen this long after a candle closes, so never at the price that was decided on. */
+const DECISION_DELAY_MS = 5 * 60_000;
+
+export interface BacktestOptions {
+	config: TradingAccountConfig;
+	instruments: ReadonlyArray<SyntheticInstrument>;
+	seed: number;
+	spreadRate: number;
+	/** UTC epoch ms, inclusive. */
+	from: number;
+	/** UTC epoch ms, exclusive. */
+	to: number;
+}
+
+export interface BacktestResult {
+	/** All rates are fractions, after fees, spread and slippage. */
+	netReturn: number;
+	maxDrawdown: number;
+	/** Annualized over 365 days from daily returns, with a zero risk-free rate. */
+	sharpe: number | null;
+	averageExposure: number;
+	tradeCount: number;
+	blockedOrRejectedCount: number;
+	fees: string;
+	finalEquity: string;
+}
+
+interface Point {
+	day: string;
+	equity: number;
+	exposure: number;
+}
+
+function summarizeCurve(curve: ReadonlyArray<Point>, initialEquity: number) {
+	const lastByDay = new Map(curve.map((point) => [point.day, point.equity]));
+	const dailyEquity = [initialEquity, ...lastByDay.values()];
+	const returns = dailyEquity
+		.slice(1)
+		.map((equity, index) => equity / (dailyEquity[index] ?? 0) - 1);
+	const mean = returns.reduce((sum, value) => sum + value, 0) / returns.length;
+	const variance =
+		returns.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (returns.length - 1);
+	let peak = initialEquity;
+	let maxDrawdown = 0;
+	for (const { equity } of curve) {
+		peak = Math.max(peak, equity);
+		maxDrawdown = Math.max(maxDrawdown, 1 - equity / peak);
+	}
+	return {
+		netReturn: (curve.at(-1)?.equity ?? initialEquity) / initialEquity - 1,
+		maxDrawdown,
+		sharpe: variance > 0 ? (mean / Math.sqrt(variance)) * Math.sqrt(365) : null,
+		averageExposure: curve.reduce((sum, point) => sum + point.exposure, 0) / curve.length,
+	};
+}
+
+/** Runs the same engine as the bot against a simulated clock, one tick per hour. */
+export async function runBacktest(
+	options: BacktestOptions,
+	strategy: Strategy = createStrategy(options.config.strategy),
+): Promise<BacktestResult> {
+	const { config, from, to } = options;
+	if (to - from < 2 * DAY_MS) {
+		throw new Error("A backtest needs at least two days");
+	}
+	let now = from;
+	const clock = { now: () => now };
+	const marketData = new SyntheticMarketData({ ...options, clock });
+	const store = new MemoryAccountStore();
+	const exchange = new PaperExchange({
+		marketData,
+		store: new MemoryPaperStore(),
+		...config.paper,
+	});
+	const engine = new AccountEngine({ config, strategy, marketData, exchange, store, clock });
+
+	const curve: Array<Point> = [];
+	for (let time = from + DECISION_DELAY_MS; time < to; time += HOUR_MS) {
+		now = time;
+		await engine.tick();
+		const { equity, cash } = await exchange.getSnapshot();
+		curve.push({
+			day: utcDay(now),
+			equity: equity.toNumber(),
+			exposure: equity.minus(cash).div(equity).toNumber(),
+		});
+	}
+
+	const orders = [...store.orders.values()];
+	const { equity } = await exchange.getSnapshot();
+	return {
+		...summarizeCurve(curve, config.paper.initialCash.toNumber()),
+		tradeCount: orders.filter((order) => order.status === "filled").length,
+		blockedOrRejectedCount: orders.filter(
+			(order) => order.status === "blocked" || order.status === "rejected",
+		).length,
+		fees: orders.reduce((sum, order) => sum.plus(new Decimal(order.fee)), ZERO).toFixed(2),
+		finalEquity: equity.toFixed(2),
+	};
+}
+
+/** Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing. */
+function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
+	return {
+		id: "buy-and-hold",
+		version: "1",
+		interval,
+		universe,
+		lookback: 1,
+		decide: ({ candles, state }) => {
+			const closes = universe.map((id) => candles.get(id)?.at(-1)?.close ?? Number.NaN);
+			const entryCloses = Array.isArray(state) ? state.map(Number) : closes;
+			const growth = closes.map((close, index) => close / (entryCloses[index] ?? Number.NaN));
+			const total = growth.reduce((sum, value) => sum + value, 0);
+			return {
+				targets: new Map(universe.map((id, index) => [id, (growth[index] ?? 0) / total])),
+				state: entryCloses,
+			};
+		},
+	};
+}
+
+/** Benchmark: the same universe bought in equal parts at the start, without risk limits. */
+export async function runBuyAndHold(options: BacktestOptions): Promise<BacktestResult> {
+	const { config } = options;
+	const unlimited = new Decimal(1);
+	const risk = {
+		...config.risk,
+		maxPositionWeight: unlimited,
+		maxGrossExposure: unlimited,
+		maxDailyLoss: unlimited,
+	};
+	return runBacktest(
+		{ ...options, config: { ...config, risk } },
+		createBuyAndHoldStrategy(createStrategy(config.strategy)),
+	);
+}

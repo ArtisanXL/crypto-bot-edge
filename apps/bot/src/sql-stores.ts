@@ -1,0 +1,171 @@
+import type {
+	AccountEvent,
+	AccountStore,
+	CycleRecord,
+	JsonValue,
+	KillSwitchState,
+	OrderRecord,
+	OrderStatus,
+	RiskDay,
+} from "@crypto-bot-edge/core";
+import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
+
+/** Add new statements at the end. Never edit an applied one. */
+const MIGRATIONS = [
+	`CREATE TABLE cycles (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, body TEXT NOT NULL);
+	CREATE TABLE orders (seq INTEGER PRIMARY KEY, client_order_id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, body TEXT NOT NULL);
+	CREATE INDEX orders_by_status ON orders (status);
+	CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
+	CREATE TABLE paper_orders (client_order_id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
+];
+
+export function migrate(storage: DurableObjectStorage): void {
+	storage.transactionSync(() => {
+		const applied = storage.kv.get<number>("schema-version") ?? 0;
+		for (const migration of MIGRATIONS.slice(applied)) {
+			storage.sql.exec(migration);
+		}
+		storage.kv.put("schema-version", Math.max(applied, MIGRATIONS.length));
+	});
+}
+
+function parseBody<T>(row: { body: string }): T {
+	return JSON.parse(row.body) as T;
+}
+
+export class SqlAccountStore implements AccountStore {
+	readonly #storage: DurableObjectStorage;
+	readonly #onEvent: (event: AccountEvent) => void;
+
+	constructor(storage: DurableObjectStorage, onEvent: (event: AccountEvent) => void) {
+		this.#storage = storage;
+		this.#onEvent = onEvent;
+	}
+
+	getKillSwitch(): KillSwitchState {
+		return (
+			this.#storage.kv.get<KillSwitchState>("kill-switch") ?? {
+				engaged: false,
+				reason: null,
+				changedAt: null,
+			}
+		);
+	}
+
+	setKillSwitch(state: KillSwitchState): void {
+		this.#storage.kv.put("kill-switch", state);
+	}
+
+	getRiskDay(): RiskDay | null {
+		return this.#storage.kv.get<RiskDay>("risk-day") ?? null;
+	}
+
+	setRiskDay(day: RiskDay): void {
+		this.#storage.kv.put("risk-day", day);
+	}
+
+	getStrategyState(): JsonValue {
+		return this.#storage.kv.get<JsonValue>("strategy-state") ?? null;
+	}
+
+	hasCycle(id: string): boolean {
+		return this.#storage.sql.exec("SELECT 1 FROM cycles WHERE id = ?", id).toArray().length > 0;
+	}
+
+	getLatestCycle(): CycleRecord | null {
+		const [row] = this.#storage.sql
+			.exec<{ body: string }>("SELECT body FROM cycles ORDER BY seq DESC LIMIT 1")
+			.toArray();
+		return row ? parseBody<CycleRecord>(row) : null;
+	}
+
+	insertCycle(
+		cycle: CycleRecord,
+		orders: ReadonlyArray<OrderRecord>,
+		strategyState: JsonValue | undefined,
+	): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.sql.exec(
+				"INSERT INTO cycles (id, body) VALUES (?, ?)",
+				cycle.id,
+				JSON.stringify(cycle),
+			);
+			for (const order of orders) {
+				this.saveOrder(order);
+			}
+			if (strategyState !== undefined) {
+				this.#storage.kv.put("strategy-state", strategyState);
+			}
+		});
+	}
+
+	getOrdersByStatus(statuses: ReadonlyArray<OrderStatus>): Array<OrderRecord> {
+		return this.#storage.sql
+			.exec<{ body: string }>(
+				"SELECT body FROM orders WHERE status IN (SELECT value FROM json_each(?)) ORDER BY seq",
+				JSON.stringify(statuses),
+			)
+			.toArray()
+			.map((row) => parseBody<OrderRecord>(row));
+	}
+
+	getRecentOrders(limit: number): Array<OrderRecord> {
+		return this.#storage.sql
+			.exec<{ body: string }>("SELECT body FROM orders ORDER BY seq DESC LIMIT ?", limit)
+			.toArray()
+			.map((row) => parseBody<OrderRecord>(row));
+	}
+
+	saveOrder(order: OrderRecord): void {
+		this.#storage.sql.exec(
+			`INSERT INTO orders (client_order_id, status, body) VALUES (?, ?, ?)
+			ON CONFLICT (client_order_id) DO UPDATE SET status = excluded.status, body = excluded.body`,
+			order.clientOrderId,
+			order.status,
+			JSON.stringify(order),
+		);
+	}
+
+	appendEvent(event: AccountEvent): void {
+		this.#storage.sql.exec(
+			"INSERT INTO events (time, type, data) VALUES (?, ?, ?)",
+			event.time,
+			event.type,
+			JSON.stringify(event.data),
+		);
+		this.#onEvent(event);
+	}
+}
+
+export class SqlPaperStore implements PaperStore {
+	readonly #storage: DurableObjectStorage;
+
+	constructor(storage: DurableObjectStorage) {
+		this.#storage = storage;
+	}
+
+	getLedger(): PaperLedger | null {
+		return this.#storage.kv.get<PaperLedger>("paper-ledger") ?? null;
+	}
+
+	getOrder(clientOrderId: string): PaperOrder | null {
+		const [row] = this.#storage.sql
+			.exec<{ body: string }>(
+				"SELECT body FROM paper_orders WHERE client_order_id = ?",
+				clientOrderId,
+			)
+			.toArray();
+		return row ? parseBody<PaperOrder>(row) : null;
+	}
+
+	commit(order: PaperOrder, ledger: PaperLedger): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.sql.exec(
+				"INSERT INTO paper_orders (client_order_id, body) VALUES (?, ?)",
+				order.clientOrderId,
+				JSON.stringify(order),
+			);
+			this.#storage.kv.put("paper-ledger", ledger);
+		});
+	}
+}

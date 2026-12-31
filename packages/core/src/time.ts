@@ -1,0 +1,33 @@
+export type CandleInterval = "1h" | "4h" | "1d";
+
+const HOUR_MS = 3_600_000;
+export const DAY_MS = 24 * HOUR_MS;
+
+const INTERVAL_MS: Record<CandleInterval, number> = {
+	"1h": HOUR_MS,
+	"4h": 4 * HOUR_MS,
+	"1d": DAY_MS,
+};
+
+export interface Clock {
+	/** Current time in UTC epoch milliseconds. */
+	now(): number;
+}
+
+export function intervalMs(interval: CandleInterval): number {
+	return INTERVAL_MS[interval];
+}
+
+/**
+ * Open time (UTC epoch ms) of the newest candle that is closed at `now`.
+ * A candle covers `[openTime, openTime + interval)`, aligned to the Unix epoch.
+ */
+export function lastClosedOpenTime(now: number, interval: CandleInterval): number {
+	const length = intervalMs(interval);
+	return Math.floor(now / length) * length - length;
+}
+
+/** UTC calendar day as `YYYY-MM-DD`. */
+export function utcDay(now: number): string {
+	return new Date(now).toISOString().slice(0, 10);
+}
