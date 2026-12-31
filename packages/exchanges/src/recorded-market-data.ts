@@ -14,6 +14,8 @@ export const FILL_OFFSET_MS = 35 * MINUTE_MS;
 /** Time after 00:00 UTC from which the day's close is used, to value positions only. */
 export const VALUATION_OFFSET_MS = DAY_MS - MINUTE_MS;
 const FILL_WINDOW_START_MS = 5 * MINUTE_MS;
+/** Length of the candles that the fill price is made of. */
+export const FILL_CANDLE_MS = 5 * MINUTE_MS;
 
 /** Traded volume of one 5-minute candle. */
 export interface RecordedVolume {
@@ -39,12 +41,17 @@ interface RecordedSeries {
 	fillPrices: ReadonlyMap<number, Decimal>;
 }
 
+/** Whether a 5-minute candle that opens at `openTime`, in UTC epoch ms, is part of the fill price. */
+export function isInFillWindow(openTime: number): boolean {
+	const offset = openTime % DAY_MS;
+	return offset >= FILL_WINDOW_START_MS && offset < FILL_OFFSET_MS;
+}
+
 function fillPricesByDay(volumes: ReadonlyArray<RecordedVolume>): Map<number, Decimal> {
 	const totals = new Map<number, { base: Decimal; quote: Decimal }>();
 	for (const { openTime, baseVolume, quoteVolume } of volumes) {
-		const day = Math.floor(openTime / DAY_MS) * DAY_MS;
-		const offset = openTime - day;
-		if (offset >= FILL_WINDOW_START_MS && offset < FILL_OFFSET_MS) {
+		if (isInFillWindow(openTime)) {
+			const day = Math.floor(openTime / DAY_MS) * DAY_MS;
 			const total = totals.get(day) ?? { base: ZERO, quote: ZERO };
 			totals.set(day, {
 				base: total.base.plus(baseVolume),

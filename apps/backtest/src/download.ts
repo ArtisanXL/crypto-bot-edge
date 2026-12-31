@@ -2,13 +2,21 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
-import { toInstruments } from "./archive-dataset.ts";
-import { fetchArchiveFile, listArchive, parseDailyCandles, readZippedText } from "./archive.ts";
-import type { ArchiveCandle } from "./archive.ts";
+import { isInFillWindow } from "@crypto-bot-edge/exchanges";
+import { toFillVolumes, toInstruments } from "./archive-dataset.ts";
+import { fetchArchiveFile, listArchive, parseCandles, readZippedText } from "./archive.ts";
+import type { ArchiveCandle, ArchiveInterval } from "./archive.ts";
 import { datasetSchema } from "./dataset.ts";
 import type { Dataset } from "./dataset.ts";
+import { findExtremeMoves } from "./extreme-moves.ts";
+import type { ExtremeMove } from "./extreme-moves.ts";
+import { findFillGaps, findFillRanges } from "./fill-window.ts";
+import type { DayRange, FillGap } from "./fill-window.ts";
 
-const PARALLEL_PAIRS = 8;
+const PARALLEL_DOWNLOADS = 8;
+/** Both days are included. Without a first day, reading starts with the oldest file. */
+type ReadRange = Pick<DayRange, "lastDay"> & Partial<DayRange>;
+
 const USDT_PAIR = /^[\p{L}\p{N}]+USDT$/u;
 
 export interface DownloadOptions {
@@ -16,18 +24,21 @@ export interface DownloadOptions {
 	cacheDirectory: string;
 	/** File that receives the dataset. */
 	output: string;
+	/** First UTC day of the backtest period, as `YYYY-MM-DD`. Daily candles start earlier. */
+	firstDay: string;
 	/** Last UTC day in the dataset, as `YYYY-MM-DD`. */
 	lastDay: string;
 	/** UTC day on which a symbol started trading a different asset, by symbol. */
 	reusedTickers: ReadonlyMap<string, string>;
 	request?: typeof fetch;
 	retryDelayMs?: number;
-	onProgress?: (finishedPairs: number, pairs: number) => void;
+	onProgress?: (finished: number, total: number, interval: ArchiveInterval) => void;
 }
 
 export interface DownloadSummary {
 	/** Hash of the dataset file. */
 	sha256: string;
+	firstDay: string;
 	lastDay: string;
 	pairs: number;
 	instruments: number;
@@ -38,6 +49,12 @@ export interface DownloadSummary {
 	 * or the archive had not published their last file yet.
 	 */
 	endedOneDayEarly: Array<string>;
+	/** Ids of the instruments that were selected in any month of the period, and Bitcoin. */
+	fillInstruments: Array<string>;
+	/** Days on which one of them has no candles with trades from 00:05 to 00:35 UTC. */
+	fillGaps: Array<FillGap>;
+	/** Moves to check by hand before any result is calculated. */
+	extremeMoves: Array<ExtremeMove>;
 }
 
 function sha256(content: Uint8Array | string): string {
@@ -89,11 +106,15 @@ async function mapInParallel<T, R>(
 
 /**
  * Downloads the daily spot candles of every USDT pair in the archive, delisted ones included,
- * and writes them as one dataset. An older dataset is removed first, and any failure throws before
+ * and the 5-minute candles of the fill window for each instrument that was ever selected.
+ * Writes them as one dataset. An older dataset is removed first, and any failure throws before
  * the new one is written.
  */
 export async function downloadDataset(options: DownloadOptions): Promise<DownloadSummary> {
-	const { cacheDirectory, output, lastDay, reusedTickers, request, retryDelayMs } = options;
+	const { cacheDirectory, output, firstDay, lastDay, request, retryDelayMs } = options;
+	if (firstDay > lastDay) {
+		throw new Error("The period ends before it starts");
+	}
 
 	const list = async (directory: string) => listArchive(directory, request, retryDelayMs);
 
@@ -114,29 +135,48 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		return content;
 	};
 
-	const listFiles = async (kind: "monthly" | "daily", symbol: string) => {
-		const directory = `${kind}/klines/${symbol}/1d/`;
+	const listFiles = async (
+		kind: "monthly" | "daily",
+		symbol: string,
+		interval: ArchiveInterval,
+		range: ReadRange,
+	) => {
+		const directory = `${kind}/klines/${symbol}/${interval}/`;
 		return (await list(directory)).flatMap((name) => {
-			const period = /-1d-(\d{4}-\d{2}(?:-\d{2})?)\.zip$/u.exec(name)?.[1];
-			return period !== undefined && period <= lastDay ? [{ name, period }] : [];
+			const period = /-(\d{4}-\d{2}(?:-\d{2})?)\.zip$/u.exec(name)?.[1];
+			return period !== undefined &&
+				period >= (range.firstDay ?? "").slice(0, period.length) &&
+				period <= range.lastDay
+				? [{ name, period }]
+				: [];
 		});
 	};
 
-	const readCandles = async (symbol: string): Promise<Array<ArchiveCandle>> => {
+	const readCandles = async (
+		symbol: string,
+		interval: ArchiveInterval,
+		range: ReadRange,
+	): Promise<Array<ArchiveCandle>> => {
 		const candles: Array<ArchiveCandle> = [];
 		const read = async (name: string) => {
-			candles.push(...parseDailyCandles(readZippedText(await getVerified(name))));
+			const parsed = parseCandles(readZippedText(await getVerified(name)), interval);
+			candles.push(
+				...parsed.filter(({ openTime }) => interval === "1d" || isInFillWindow(openTime)),
+			);
 		};
-		for (const { name } of await listFiles("monthly", symbol)) {
+		for (const { name } of await listFiles("monthly", symbol, interval, range)) {
 			await read(name);
 		}
 		const known = new Set(candles.map(({ openTime }) => utcDay(openTime)));
-		for (const { name, period } of await listFiles("daily", symbol)) {
+		for (const { name, period } of await listFiles("daily", symbol, interval, range)) {
 			if (!known.has(period)) {
 				await read(name);
 			}
 		}
-		return candles.filter(({ openTime }) => utcDay(openTime) <= lastDay);
+		return candles.filter(({ openTime }) => {
+			const day = utcDay(openTime);
+			return day >= (range.firstDay ?? "") && day <= range.lastDay;
+		});
 	};
 
 	await rm(output, { force: true });
@@ -145,17 +185,49 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		.filter((symbol) => USDT_PAIR.test(symbol))
 		.toSorted();
 	let finished = 0;
-	const instruments = await mapInParallel(symbols, PARALLEL_PAIRS, async (symbol) => {
-		const result = toInstruments(symbol, await readCandles(symbol), reusedTickers.get(symbol));
+	const recorded = await mapInParallel(symbols, PARALLEL_DOWNLOADS, async (symbol) => {
+		const candles = await readCandles(symbol, "1d", { lastDay });
 		finished += 1;
-		options.onProgress?.(finished, symbols.length);
-		return result;
+		options.onProgress?.(finished, symbols.length, "1d");
+		return toInstruments(symbol, candles, options.reusedTickers.get(symbol)).map((instrument) => ({
+			symbol,
+			instrument,
+		}));
 	});
+	const daily = recorded.flat();
+	const ranges = findFillRanges(
+		daily.map(({ instrument }) => instrument),
+		{ firstDay, lastDay },
+	);
+	const needed = daily.flatMap(({ symbol, instrument }) => {
+		const range = ranges.get(instrument.id);
+		if (!range) {
+			return [];
+		}
+		const lastCandle = utcDay(instrument.candles.at(-1)?.[0] ?? instrument.listedAt);
+		const lastFillDay = lastCandle < range.lastDay ? lastCandle : range.lastDay;
+		return [{ symbol, instrument, range: { firstDay: range.firstDay, lastDay: lastFillDay } }];
+	});
+	let filled = 0;
+	const fills = await mapInParallel(
+		needed,
+		PARALLEL_DOWNLOADS,
+		async ({ symbol, instrument, range }) => {
+			const candles = await readCandles(symbol, "5m", range);
+			filled += 1;
+			options.onProgress?.(filled, needed.length, "5m");
+			return [instrument.id, toFillVolumes(candles)] as const;
+		},
+	);
+	const fillVolumes = new Map(fills);
 
 	const dataset: Dataset = datasetSchema.parse({
 		kind: "archive",
-		source: `Binance public archive, daily spot candles of all USDT pairs up to ${lastDay}`,
-		instruments: instruments.flat(),
+		source: `Binance public archive, daily spot candles of all USDT pairs up to ${lastDay}, and 5-minute candles from 00:05 to 00:35 UTC since ${firstDay} for coins that were ever selected`,
+		instruments: daily.map(({ instrument }) => ({
+			...instrument,
+			fillVolumes: fillVolumes.get(instrument.id) ?? [],
+		})),
 	} satisfies Dataset);
 	const endingOn = (time: number) =>
 		dataset.instruments.flatMap(({ id, candles }) => (candles.at(-1)?.[0] === time ? [id] : []));
@@ -167,10 +239,14 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 	await writeAtomically(output, text);
 	return {
 		sha256: sha256(text),
+		firstDay,
 		lastDay,
 		pairs: symbols.length,
 		instruments: dataset.instruments.length,
 		tradedOnLastDay,
 		endedOneDayEarly: endingOn(Date.parse(lastDay) - DAY_MS),
+		fillInstruments: [...ranges.keys()],
+		fillGaps: findFillGaps(dataset.instruments, ranges),
+		extremeMoves: findExtremeMoves(dataset.instruments),
 	};
 }

@@ -28,15 +28,16 @@ if (!/^\d{4}-\d{2}-\d{2}$/u.test(lastDay) || Number.isNaN(Date.parse(lastDay))) 
 const summary = await downloadDataset({
 	cacheDirectory: values.cache,
 	output: values.output,
+	firstDay: period.firstDay,
 	lastDay,
 	reusedTickers: new Map(
 		delistedPairs.flatMap((pair) =>
 			pair.tickerReusedOn === null ? [] : [[pair.symbol, pair.tickerReusedOn] as const],
 		),
 	),
-	onProgress: (finished, pairs) => {
-		if (finished % 25 === 0 || finished === pairs) {
-			console.error(`${finished} of ${pairs} pairs`);
+	onProgress: (finished, total, interval) => {
+		if (finished % 25 === 0 || finished === total) {
+			console.error(`${interval} candles: ${finished} of ${total}`);
 		}
 	},
 });

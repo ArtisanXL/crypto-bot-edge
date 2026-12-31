@@ -1,9 +1,15 @@
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
-import { parseDailyCandles, readZippedText } from "./archive.ts";
+import { parseCandles, readZippedText } from "./archive.ts";
 import type { TradingDay } from "./archive.ts";
 import type { Registration } from "./registration.ts";
 
 type DelistedPair = Registration["delistedPairs"][number];
+
+/** Consecutive UTC days without data. */
+export interface MissingDays {
+	firstMissingDay: string;
+	days: number;
+}
 
 export interface PairCoverage {
 	symbol: string;
@@ -14,8 +20,17 @@ export interface PairCoverage {
 	firstDay: string | null;
 	lastDay: string | null;
 	/** Runs of days without trades between the first and the last day. */
-	gaps: Array<{ firstMissingDay: string; days: number }>;
+	gaps: Array<MissingDays>;
 	error: string | null;
+}
+
+/** Finds the days between neighboring times. The times are UTC day starts in ascending order. */
+export function findMissingDays(times: ReadonlyArray<number>): Array<MissingDays> {
+	return times.slice(1).flatMap((time, index) => {
+		const previous = times[index] ?? time;
+		const missing = (time - previous) / DAY_MS - 1;
+		return missing > 0 ? [{ firstMissingDay: utcDay(previous + DAY_MS), days: missing }] : [];
+	});
 }
 
 /** Compares the days in the archive with the registered last trading day of a pair. */
@@ -33,22 +48,17 @@ export function describeCoverage(
 	if (first === undefined || last === undefined) {
 		return { ...base, status: "absent", firstDay: null, lastDay: null, gaps: [] };
 	}
-	const gaps = traded.slice(1).flatMap((time, index) => {
-		const previous = traded[index] ?? time;
-		const missing = (time - previous) / DAY_MS - 1;
-		return missing > 0 ? [{ firstMissingDay: utcDay(previous + DAY_MS), days: missing }] : [];
-	});
 	return {
 		...base,
 		status: last < Date.parse(pair.lastTradingDay) - DAY_MS ? "ends-early" : "present",
 		firstDay: utcDay(first),
 		lastDay: utcDay(last),
-		gaps,
+		gaps: findMissingDays(traded),
 	};
 }
 
 /** Months from `first` to `last`, both included, as `YYYY-MM`. */
-function monthsBetween(first: string, last: string): Array<string> {
+export function monthsBetween(first: string, last: string): Array<string> {
 	const months: Array<string> = [];
 	for (let time = Date.parse(`${first.slice(0, 7)}-01`); utcDay(time) <= last;) {
 		months.push(utcDay(time).slice(0, 7));
@@ -77,7 +87,7 @@ export async function checkPair(
 	const { symbol, lastTradingDay } = pair;
 	const read = async (kind: "monthly" | "daily", date: string) => {
 		const file = await getFile(`${kind}/klines/${symbol}/1d/${symbol}-1d-${date}.zip`);
-		return file && parseDailyCandles(readZippedText(file));
+		return file && parseCandles(readZippedText(file), "1d");
 	};
 	try {
 		const days: Array<TradingDay> = [];

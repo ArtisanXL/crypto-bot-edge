@@ -15,6 +15,12 @@ function smallestStep(values: ReadonlyArray<string>): string {
 	return most === 0 ? "1" : `0.${"1".padStart(most, "0")}`;
 }
 
+function tradedInOrder(candles: ReadonlyArray<ArchiveCandle>): Array<ArchiveCandle> {
+	return candles
+		.filter(({ trades }) => trades > 0)
+		.toSorted((left, right) => left.openTime - right.openTime);
+}
+
 function toInstrument(id: string, listedAt: number, candles: Array<ArchiveCandle>): Instrument {
 	return {
 		id,
@@ -48,9 +54,7 @@ export function toInstruments(
 	reusedOn: string | undefined,
 ): Array<Instrument> {
 	const reusedAt = reusedOn === undefined ? Infinity : Date.parse(reusedOn);
-	const traded = candles
-		.filter(({ trades }) => trades > 0)
-		.toSorted((left, right) => left.openTime - right.openTime);
+	const traded = tradedInOrder(candles);
 	const groups: Array<Array<ArchiveCandle>> = [];
 	let previous = -Infinity;
 	for (const candle of traded) {
@@ -67,4 +71,13 @@ export function toInstruments(
 		const listedAt = group[0]?.openTime ?? 0;
 		return toInstrument(index === 0 ? base : `${base}:${utcDay(listedAt)}`, listedAt, group);
 	});
+}
+
+/** Turns 5-minute candles into the volumes of a dataset. Candles without trades are left out. */
+export function toFillVolumes(candles: ReadonlyArray<ArchiveCandle>): Instrument["fillVolumes"] {
+	return tradedInOrder(candles).map(({ openTime, baseVolume, quoteVolume }) => [
+		openTime,
+		baseVolume,
+		quoteVolume,
+	]);
 }
