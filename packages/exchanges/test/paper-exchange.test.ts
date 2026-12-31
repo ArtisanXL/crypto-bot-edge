@@ -109,6 +109,21 @@ describe("PaperExchange", () => {
 		expect((await exchange.getSnapshot()).equity.toString()).toBe("976.797");
 	});
 
+	it("settles a position once at 0.9 times its last price, also below the minimum", async () => {
+		const { exchange, submit, market, lastPrices } = createExchange();
+		await submit("buy", "0.1");
+		market.hasQuotes = false;
+		await expect(exchange.settleDelisted("X", "settlement")).rejects.toThrow("No price for X");
+		lastPrices["X"] = { price: "90", timestamp: 0 };
+		const { cash } = await exchange.getSnapshot();
+		await exchange.settleDelisted("X", "settlement");
+		const settled = await exchange.getSnapshot();
+		expect(settled.positions.size).toBe(0);
+		expect(settled.cash.minus(cash).toString()).toBe("8.0919");
+		expect(await exchange.settleDelisted("X", "again")).toBeNull();
+		expect((await exchange.getSnapshot()).cash.toString()).toBe(settled.cash.toString());
+	});
+
 	it("rejects perpetuals", async () => {
 		const { submit } = createExchange("perpetual");
 		expect(await submit("buy", "1")).toMatchObject({ reason: "perpetuals-not-supported" });

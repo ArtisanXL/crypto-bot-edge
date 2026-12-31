@@ -18,14 +18,14 @@ function volumeAt(minute: number, baseVolume: string, quoteVolume: string): Reco
 	return { openTime: DAY + minute * MINUTE_MS, baseVolume, quoteVolume };
 }
 
-function setUp(fillVolumes: Array<RecordedVolume>) {
+function setUp(fillVolumes: Array<RecordedVolume>, candleDays = [-2, -1, 0]) {
 	const instrument: RecordedInstrument = {
 		id: "ABC-USDT",
 		marketType: "spot",
 		tickSize: new Decimal("0.01"),
 		lotSize: new Decimal("0.001"),
 		minNotional: new Decimal(5),
-		candles: [-2, -1, 0].map((day) => ({
+		candles: candleDays.map((day) => ({
 			openTime: DAY + day * DAY_MS,
 			open: 100,
 			high: 120,
@@ -95,6 +95,39 @@ describe("recorded quotes", () => {
 		expect(quote?.bid.toString()).toBe("110");
 		clock.time = FILL_TIME - 1;
 		await expect(marketData.getQuotes(["ABC-USDT"])).rejects.toThrow("before 00:35");
+	});
+});
+
+describe("a halted instrument", () => {
+	const order = {
+		clientOrderId: "one",
+		instrumentId: "ABC-USDT",
+		side: "buy" as const,
+		quantity: new Decimal(1),
+		reduceOnly: false,
+	};
+
+	it.each([
+		["its newest daily candle", [volumeAt(5, "1", "100")], [-2, 0]],
+		["trades in the fill window", [volumeAt(35, "1", "100")], [-2, -1, 0]],
+	])("without %s refuses orders and keeps its last price", async (_, volumes, candleDays) => {
+		const { engine, exchange, store } = setUp(volumes, candleDays);
+		const lastPrices = { "ABC-USDT": { price: "108", timestamp: DAY - DAY_MS - MINUTE_MS } };
+		store.setLastPrices(lastPrices);
+		expect(await exchange.submitOrder(order)).toMatchObject({
+			status: "rejected",
+			reason: "no-market-data",
+		});
+		await engine.tick();
+		expect(store.getLastPrices()).toEqual(lastPrices);
+	});
+
+	it("is valued at the day's close when it traded after the fill window", async () => {
+		const { engine, store, clock } = setUp([volumeAt(35, "1", "100")]);
+		await engine.tick();
+		clock.time = DAY + DAY_MS - MINUTE_MS;
+		await engine.markToMarket();
+		expect(store.getLastPrices()["ABC-USDT"]).toEqual({ price: "110", timestamp: clock.time });
 	});
 });
 

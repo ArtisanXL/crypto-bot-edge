@@ -68,6 +68,54 @@ function withOtherFuture(dataset: Dataset, day: number): Dataset {
 	};
 }
 
+/**
+ * Two coins at a constant price of 2 that trade from 2025-01-01 for 30 days. GONE-USDT has no
+ * candle on the days in `missing`, counted from 0, and no trades in the fill window of `quiet` days.
+ */
+function haltedOptions(days: number, missing: ReadonlyArray<number>, quiet = missing) {
+	const start = Date.UTC(2025, 0, 1);
+	const instrument = (id: string, without: ReadonlyArray<number>, still: ReadonlyArray<number>) => {
+		const allDays = Array.from({ length: 30 }, (_, day) => day);
+		return {
+			id,
+			listedAt: start,
+			tickSize: "0.0001",
+			lotSize: "1",
+			candles: allDays
+				.filter((day) => !without.includes(day))
+				.map((day) => [start + day * DAY_MS, 2, 2, 2, 2, 1000, 2000]),
+			fillVolumes: allDays
+				.filter((day) => !still.includes(day))
+				.map((day) => [start + day * DAY_MS + 5 * 60_000, "10", "20"]),
+		};
+	};
+	return {
+		config: parseTradingAccountConfig({
+			id: "test",
+			mode: "paper",
+			strategy: {
+				kind: "fixed-weight",
+				interval: "1d",
+				weights: { "GONE-USDT": 0.2, "KEPT-USDT": 0.2 },
+			},
+			risk: { maxPositionWeight: "0.5", maxDailyLoss: "1" },
+			execution: { cashBuffer: "0", minTradeWeight: "0.05" },
+			paper: { initialCash: "100", feeRate: "0.001", slippageRate: "0" },
+		}),
+		dataset: datasetSchema.parse({
+			kind: "fixture",
+			source: "test",
+			instruments: [instrument("GONE-USDT", missing, quiet), instrument("KEPT-USDT", [], [])],
+		}),
+		orderMinimum: "19",
+		from: start + DAY_MS,
+		to: start + days * DAY_MS,
+	};
+}
+
+const daysFrom = (first: number, count: number) =>
+	Array.from({ length: count }, (_, index) => first + index);
+
 function withCandles(
 	update: (candles: Dataset["instruments"][number]["candles"]) => object,
 ): object {
@@ -76,6 +124,91 @@ function withCandles(
 		instruments: fixture.instruments.map((item) => ({ ...item, candles: update(item.candles) })),
 	};
 }
+
+/** Everything that a buyer of GONE-USDT is shown and orders. */
+async function recordInputs(missing: ReadonlyArray<number>) {
+	const inputs: Array<unknown> = [];
+	const { orders } = await simulate(haltedOptions(20, missing), {
+		...followsYesterday,
+		universe: ["GONE-USDT", "KEPT-USDT"],
+		decide: (input) => {
+			inputs.push(structuredClone(input));
+			return { targets: new Map([["GONE-USDT", 0.2]]), state: null };
+		},
+	});
+	return { inputs, orders };
+}
+
+describe("a coin that stops trading", () => {
+	const gone = daysFrom(5, 25);
+
+	it("is unchanged after seven missing candles and settled at a loss at the eighth", async () => {
+		const halted = await simulate(haltedOptions(13, gone));
+		expect(halted.settlements).toEqual([]);
+		expect(halted.result).toMatchObject({ finalEquity: "99.96", fees: "0.04" });
+
+		const { settlements, orders, result } = await simulate(haltedOptions(14, gone));
+		expect(settlements).toHaveLength(1);
+		expect(settlements[0]).toMatchObject({ instrumentId: "GONE-USDT", status: "filled" });
+		expect(settlements[0]?.filledQuantity.toString()).toBe("10");
+		expect(settlements[0]?.averagePrice?.toString()).toBe("1.8");
+		expect(settlements[0]?.fee.toString()).toBe("0.018");
+		expect(orders).toHaveLength(2);
+		expect(result).toMatchObject({ finalEquity: "97.94", fees: "0.06" });
+	});
+
+	it("counts halted days until the settlement", async () => {
+		expect((await runBacktest(haltedOptions(5, gone))).haltedDays).toBe(0);
+		expect((await runBacktest(haltedOptions(13, gone))).haltedDays).toBe(8);
+		expect((await runBacktest(haltedOptions(20, gone))).haltedDays).toBe(8);
+		expect((await runBacktest(haltedOptions(20, [], [5]))).haltedDays).toBe(1);
+	});
+
+	it("refuses to sell while it is halted, and trades again after seven missing candles", async () => {
+		const sellFrom = Date.UTC(2025, 0, 6);
+		const buyAgainFrom = Date.UTC(2025, 0, 17);
+		const exits: Strategy = {
+			id: "exits",
+			version: "1",
+			interval: "1d",
+			universe: ["GONE-USDT", "KEPT-USDT"],
+			lookback: 1,
+			decide: ({ candleOpenTime }) => {
+				const day = candleOpenTime + DAY_MS;
+				const isHeld = day < sellFrom || day >= buyAgainFrom;
+				return { targets: new Map(isHeld ? [["GONE-USDT", 0.21]] : []), state: null };
+			},
+		};
+		const missing = daysFrom(6, 7);
+		const { orders, settlements } = await simulate(
+			haltedOptions(20, missing, daysFrom(5, 8)),
+			exits,
+		);
+		expect(settlements).toEqual([]);
+		expect(
+			orders.map(({ side, status, reason, createdAt }) => [
+				side,
+				status,
+				reason,
+				new Date(createdAt).toISOString().slice(0, 10),
+			]),
+		).toEqual([
+			["buy", "filled", null, "2025-01-02"],
+			["sell", "rejected", "no-market-data", "2025-01-06"],
+			["sell", "rejected", "no-market-data", "2025-01-07"],
+			["sell", "filled", null, "2025-01-15"],
+			["buy", "filled", null, "2025-01-17"],
+		]);
+	});
+
+	it("gives the strategy the same input as a coin that trades on, until its last day", async () => {
+		const ends = await recordInputs(gone);
+		const continues = await recordInputs([]);
+		expect(ends.inputs.slice(0, 5)).toEqual(continues.inputs.slice(0, 5));
+		expect(ends.inputs[5]).not.toEqual(continues.inputs[5]);
+		expect(ends.orders).toEqual(continues.orders);
+	});
+});
 
 describe("a backtest on recorded candles", () => {
 	it("gives the same result for the same inputs", async () => {

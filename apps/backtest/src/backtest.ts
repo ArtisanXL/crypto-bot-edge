@@ -1,6 +1,7 @@
 import type {
 	CycleRecord,
 	OrderRecord,
+	OrderReport,
 	Strategy,
 	TradingAccountConfig,
 } from "@crypto-bot-edge/core";
@@ -44,6 +45,12 @@ export interface BacktestResult {
 	averageExposure: number;
 	tradeCount: number;
 	blockedOrRejectedCount: number;
+	/**
+	 * Days on which an instrument of the universe or a held one could not be traded, summed over
+	 * instruments. Days before a listing or after a delisting do not count.
+	 */
+	haltedDays: number;
+	/** Includes the fees of settlements. */
 	fees: string;
 	finalEquity: string;
 }
@@ -81,11 +88,14 @@ export interface Simulation {
 	result: BacktestResult;
 	orders: ReadonlyArray<OrderRecord>;
 	cycles: ReadonlyArray<CycleRecord>;
+	/** Positions that the exchange closed because their instrument was delisted, oldest first. */
+	settlements: ReadonlyArray<OrderReport>;
 }
 
 /**
  * Runs the same engine as the bot against a simulated clock. Each day it decides and fills at
- * 00:35 UTC, and only values the account at 23:59 UTC. Refuses real data: no run on it may
+ * 00:35 UTC, and only values the account at 23:59 UTC. Before a decision, the exchange settles
+ * positions in instruments that have been without a candle for too long to return. Refuses real data: no run on it may
  * happen before the registered criteria can be checked.
  */
 export async function simulate(
@@ -123,8 +133,26 @@ export async function simulate(
 			exposure: equity.minus(cash).div(equity).toNumber(),
 		});
 	};
+	const settlements: Array<OrderReport> = [];
+	const settleDelisted = async () => {
+		const { positions } = await exchange.getSnapshot();
+		for (const id of [...positions.keys()].filter((held) => marketData.isDelisted(held))) {
+			const report = await exchange.settleDelisted(id, `settlement:${id}:${utcDay(now)}`);
+			if (report) {
+				settlements.push(report);
+			}
+		}
+	};
+	let haltedDays = 0;
+	const countHalted = async () => {
+		const { positions } = await exchange.getSnapshot();
+		const ids = new Set([...strategy.universe, ...positions.keys()]);
+		haltedDays += [...ids].filter((id) => marketData.isHalted(id)).length;
+	};
 	for (let day = from; day < to; day += DAY_MS) {
 		now = day + FILL_OFFSET_MS;
+		await settleDelisted();
+		await countHalted();
 		await engine.tick();
 		await recordPoint();
 		now = day + VALUATION_OFFSET_MS;
@@ -140,10 +168,13 @@ export async function simulate(
 		blockedOrRejectedCount: orders.filter(
 			(order) => order.status === "blocked" || order.status === "rejected",
 		).length,
-		fees: orders.reduce((sum, order) => sum.plus(new Decimal(order.fee)), ZERO).toFixed(2),
+		haltedDays,
+		fees: [...orders, ...settlements]
+			.reduce((sum, { fee }) => sum.plus(new Decimal(fee)), ZERO)
+			.toFixed(2),
 		finalEquity: equity.toFixed(2),
 	};
-	return { result, orders, cycles: [...store.cycles.values()] };
+	return { result, orders, cycles: [...store.cycles.values()], settlements };
 }
 
 export async function runBacktest(options: BacktestOptions): Promise<BacktestResult> {

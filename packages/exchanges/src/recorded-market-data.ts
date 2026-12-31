@@ -17,6 +17,9 @@ const FILL_WINDOW_START_MS = 5 * MINUTE_MS;
 /** Length of the candles that the fill price is made of. */
 export const FILL_CANDLE_MS = 5 * MINUTE_MS;
 
+/** Longest run of missing daily candles after which an instrument can still return. */
+export const MAX_MISSING_CANDLES = 7;
+
 /** Traded volume of one 5-minute candle. */
 export interface RecordedVolume {
 	/** UTC epoch ms, inclusive. */
@@ -117,11 +120,35 @@ export class RecordedMarketData implements MarketData {
 		const isValuation = now >= day + VALUATION_OFFSET_MS;
 		const timestamp = day + (isValuation ? VALUATION_OFFSET_MS : FILL_OFFSET_MS);
 		return instrumentIds.flatMap((instrumentId) => {
-			const { candles, fillPrices } = this.#get(instrumentId);
+			const { candles } = this.#get(instrumentId);
 			const close = candles.get(day)?.close;
-			const price = isValuation ? close && new Decimal(close) : fillPrices.get(day);
+			const price = isValuation ? close && new Decimal(close) : this.#fillPrice(instrumentId, day);
 			return price ? [{ instrumentId, bid: price, ask: price, timestamp }] : [];
 		});
+	}
+
+	/** Whether an instrument that can still return has no fill price today. */
+	isHalted(instrumentId: string): boolean {
+		const today = Math.floor(this.#clock.now() / DAY_MS) * DAY_MS;
+		return !this.isDelisted(instrumentId) && this.#fillPrice(instrumentId, today) === undefined;
+	}
+
+	/**
+	 * Whether more than `MAX_MISSING_CANDLES` of the newest closed daily candles are missing.
+	 * This is also true before an instrument is listed.
+	 */
+	isDelisted(instrumentId: string): boolean {
+		const { candles } = this.#get(instrumentId);
+		const newest = lastClosedOpenTime(this.#clock.now(), "1d");
+		return Array.from({ length: MAX_MISSING_CANDLES + 1 }, (_, age) => newest - age * DAY_MS).every(
+			(openTime) => !candles.has(openTime),
+		);
+	}
+
+	/** Undefined when `day` has no trades in the fill window, or the day before has no candle. */
+	#fillPrice(instrumentId: string, day: number): Decimal | undefined {
+		const { candles, fillPrices } = this.#get(instrumentId);
+		return candles.has(day - DAY_MS) ? fillPrices.get(day) : undefined;
 	}
 
 	#get(id: string): RecordedSeries {

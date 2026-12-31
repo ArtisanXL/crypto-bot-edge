@@ -29,6 +29,8 @@ pnpm backtest
 
 The backtest prints a JSON report with net return, drawdown, Sharpe ratio, fees, and a buy-and-hold comparison. It replays a small file of made-up prices, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
 
+A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC. `haltedDays` in the report is the number of halted days, summed over coins.
+
 ## Download real prices
 
 `pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. For every coin that the monthly rule ever selected in the backtest period, and for Bitcoin, it adds the 5-minute candles from 00:05 to 00:35 UTC, which set the fill prices. It checks every file against its published checksum and stops at the first problem. Run it again to resume: finished files are not downloaded twice. A pair that misses more than 7 days, or whose ticker was reused for another coin, becomes two instruments. The archive has no tick and lot sizes, so they are estimated from the decimals of the prices and volumes. The files stay on your computer and are ignored by git.

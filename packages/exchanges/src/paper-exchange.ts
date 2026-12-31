@@ -10,6 +10,9 @@ import type {
 } from "@crypto-bot-edge/core";
 import { Decimal, isValidQuote, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
 
+/** Fraction of the last price that a delisted position is settled at. An assumption. */
+export const SETTLEMENT_PRICE_RATE = new Decimal("0.9");
+
 /** Decimal values are stored as strings. */
 export interface PaperLedger {
 	cash: string;
@@ -139,6 +142,42 @@ export class PaperExchange implements Exchange {
 	}
 
 	async cancelOrder(_instrumentId: string, _clientOrderId: string): Promise<void> {}
+
+	/**
+	 * Closes the whole position in a delisted spot instrument at a loss, less the fee, whatever its
+	 * size. `settlementId` is stored as the client order id. Returns null without a position, and
+	 * throws without a last price.
+	 */
+	async settleDelisted(instrumentId: string, settlementId: string): Promise<OrderReport | null> {
+		const { store, lastPrices, feeRate } = this.#options;
+		const ledger = this.#ledger();
+		const { [instrumentId]: quantity, ...positions } = ledger.positions;
+		if (quantity === undefined) {
+			return null;
+		}
+		const lastPrice = lastPrices.getLastPrices()[instrumentId]?.price;
+		if (lastPrice === undefined) {
+			throw new Error(`No price for ${instrumentId}`);
+		}
+		const price = SETTLEMENT_PRICE_RATE.times(lastPrice);
+		const value = price.times(quantity);
+		const fee = value.times(feeRate);
+		const settled: PaperOrder = {
+			clientOrderId: settlementId,
+			instrumentId,
+			reduceOnly: true,
+			status: "filled",
+			filledQuantity: quantity,
+			averagePrice: price.toString(),
+			fee: fee.toString(),
+			reason: "delisted",
+		};
+		store.commit(settled, {
+			cash: new Decimal(ledger.cash).plus(value).minus(fee).toString(),
+			positions,
+		});
+		return toReport(settled);
+	}
 
 	#ledger(): PaperLedger {
 		const { store, initialCash } = this.#options;
