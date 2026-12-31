@@ -4,6 +4,7 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
+	DrawdownState,
 	OrderRecord,
 } from "../src/index.ts";
 
@@ -94,11 +95,12 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 
 		it("keeps the drawdown when other risk state changes, until it is cleared", async () => {
 			const { access } = await open();
-			const drawdown = {
+			const drawdown: DrawdownState = {
 				peakEquity: "10000.5",
 				lastEquity: "8000",
 				lastFullyPriced: false,
 				limitHit: true,
+				quotedPrices: { "BTC-USDT": ["50000", "50000.5"] },
 			};
 			await access((store) => {
 				store.setDrawdown(drawdown);

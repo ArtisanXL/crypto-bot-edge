@@ -6,4 +6,4 @@ A decision waits for missing candles until 35 minutes after the candle closes, w
 
 ## Consequences
 
-The bot does not react to prices between candles, apart from a periodic equity check for the daily loss limit. Protection between checks must come from protective stops on the exchange. Tick-driven strategies need a new decision to add streaming data.
+The bot does not react to prices between candles, apart from a periodic equity check for the daily loss limit and the drawdown limit. Protection between checks must come from protective stops on the exchange. Tick-driven strategies need a new decision to add streaming data.

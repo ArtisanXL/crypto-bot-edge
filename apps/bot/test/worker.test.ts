@@ -101,6 +101,7 @@ describe("trading account", () => {
 				lastEquity: "10000",
 				lastFullyPriced: true,
 				limitHit: false,
+				quotedPrices: {},
 			});
 			await storage.setAlarm(Date.now());
 		});

@@ -6,7 +6,7 @@ import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { evaluateOrder, markDrawdown, markRiskDay } from "./risk.ts";
+import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
 import type {
 	AccountStore,
 	CycleRecord,
@@ -127,9 +127,14 @@ export class AccountEngine {
 
 	/** Safe to repeat: a closed candle is decided once, and orders are submitted once. */
 	async tick(): Promise<void> {
+		const { store } = this.#deps;
+		const wasEngaged = store.getKillSwitch().engaged;
+		if (wasEngaged) {
+			await this.#tryCancelOpeningOrders();
+		}
 		await this.#reconcileOrders();
 		await this.markToMarket();
-		if (this.#deps.store.getKillSwitch().engaged) {
+		if (!wasEngaged && store.getKillSwitch().engaged) {
 			await this.#tryCancelOpeningOrders();
 		}
 		await this.#executePlannedOrders();
@@ -137,8 +142,8 @@ export class AccountEngine {
 	}
 
 	/**
-	 * Records the account's equity for the risk limits, as one reading for the drawdown limit.
-	 * Makes no decision and sends no order.
+	 * Records the account's equity for the risk limits, as one reading for the drawdown limit. A
+	 * breach engages the kill switch. Makes no decision and sends no order.
 	 */
 	async markToMarket(): Promise<void> {
 		this.#checkDrawdown(await this.#loadView());
@@ -214,14 +219,17 @@ export class AccountEngine {
 
 	#checkDrawdown({ snapshot, quotes }: AccountView): void {
 		const { config, store, clock, enforceDrawdownLimit = true } = this.#deps;
-		const fullyPriced = [...snapshot.positions.keys()].every((id) => {
-			const quote = quotes.get(id);
-			return quote !== undefined && isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs);
-		});
+		const freshPrices = new Map(
+			[...quotes.values()].flatMap((quote) =>
+				isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs)
+					? [[quote.instrumentId, midPrice(quote)] as const]
+					: [],
+			),
+		);
 		const previous = store.getDrawdown();
 		const drawdown = markDrawdown(
 			previous,
-			{ equity: snapshot.equity, fullyPriced },
+			readEquity(snapshot, freshPrices, previous?.quotedPrices ?? {}),
 			config.risk.maxDrawdown,
 		);
 		store.setDrawdown(drawdown);

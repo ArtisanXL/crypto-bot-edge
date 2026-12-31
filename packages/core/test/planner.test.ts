@@ -28,6 +28,7 @@ function createPlan(target: number, position: string, overrides: PlanOverrides =
 		snapshot: {
 			equity: new Decimal(1000),
 			cash: new Decimal(1000),
+			valuations: new Map(),
 			positions: new Map(position === "0" ? [] : [["BTC", new Decimal(position)]]),
 		},
 		instruments: new Map([["BTC", instrument]]),
@@ -76,6 +77,7 @@ function planPair(input: {
 		snapshot: {
 			equity: new Decimal(1000),
 			cash: new Decimal(650),
+			valuations: new Map(),
 			positions: new Map([
 				["BTC", new Decimal("0.5")],
 				["ETH", new Decimal(2)],
@@ -118,6 +120,7 @@ function planShortOfCash(input: ShortCashInput) {
 		snapshot: {
 			equity: new Decimal(1000),
 			cash: new Decimal(input.cash),
+			valuations: new Map(),
 			positions: new Map(positions.map(([id, quantity]) => [id, new Decimal(quantity)])),
 		},
 		instruments: new Map(ids.map((id) => [id, { ...instrument, id }])),

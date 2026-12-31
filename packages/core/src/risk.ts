@@ -178,6 +178,59 @@ export interface DrawdownState {
 	lastFullyPriced: boolean;
 	/** Stays true until the owner releases the kill switch. */
 	limitHit: boolean;
+	quotedPrices: QuotedPrices;
+}
+
+/**
+ * Prices of the last two readings in which an instrument had a fresh quote, newest first, by
+ * instrument id. Both are the same after its first one.
+ */
+export type QuotedPrices = Record<string, [newest: string, previous: string]>;
+
+export interface EquityReading {
+	equity: Decimal;
+	/** Whether every holding had a fresh quote. */
+	fullyPriced: boolean;
+	quotedPrices: QuotedPrices;
+}
+
+/**
+ * Takes one equity reading for the drawdown limit. A holding without a fresh quote has the more
+ * favorable of its last two quoted prices, so that one bad quote is never counted twice.
+ * `freshPrices` holds the mid price of every instrument with a fresh quote.
+ */
+export function readEquity(
+	snapshot: AccountSnapshot,
+	freshPrices: ReadonlyMap<string, Decimal>,
+	previousPrices: QuotedPrices,
+): EquityReading {
+	const quotedPrices: QuotedPrices = Object.fromEntries(
+		Object.entries(previousPrices).filter(
+			([id]) => snapshot.positions.has(id) || freshPrices.has(id),
+		),
+	);
+	for (const [id, midPriceNow] of freshPrices) {
+		const valuation = snapshot.valuations.get(id);
+		if (valuation?.hasQuote !== false) {
+			const newest = (valuation?.price ?? midPriceNow).toString();
+			quotedPrices[id] = [newest, previousPrices[id]?.[0] ?? newest];
+		}
+	}
+	let { equity } = snapshot;
+	let fullyPriced = true;
+	for (const [id, quantity] of snapshot.positions) {
+		const valuation = snapshot.valuations.get(id);
+		if (valuation?.hasQuote && freshPrices.has(id)) {
+			continue;
+		}
+		fullyPriced = false;
+		const prices = previousPrices[id];
+		if (valuation && prices) {
+			const value = Decimal.max(quantity.times(prices[0]), quantity.times(prices[1]));
+			equity = equity.minus(quantity.times(valuation.price)).plus(value);
+		}
+	}
+	return { equity, fullyPriced, quotedPrices };
 }
 
 /**
@@ -188,10 +241,10 @@ export interface DrawdownState {
  */
 export function markDrawdown(
 	previous: DrawdownState | null,
-	reading: { equity: Decimal; fullyPriced: boolean },
+	reading: EquityReading,
 	maxDrawdown: Decimal,
 ): DrawdownState | null {
-	const { equity, fullyPriced } = reading;
+	const { equity, fullyPriced, quotedPrices } = reading;
 	if (!previous) {
 		return fullyPriced && equity.gt(0)
 			? {
@@ -199,6 +252,7 @@ export function markDrawdown(
 					lastEquity: equity.toString(),
 					lastFullyPriced: true,
 					limitHit: false,
+					quotedPrices,
 				}
 			: null;
 	}
@@ -212,5 +266,6 @@ export function markDrawdown(
 		lastEquity: equity.toString(),
 		lastFullyPriced: fullyPriced,
 		limitHit: previous.limitHit || Decimal.max(previous.lastEquity, equity).lte(threshold),
+		quotedPrices,
 	};
 }

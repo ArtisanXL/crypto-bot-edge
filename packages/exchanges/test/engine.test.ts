@@ -434,7 +434,7 @@ describe("drawdown limit", () => {
 		expect(isStopped()).toBe(false);
 	});
 
-	it("blocks the openings of the tick that finds the breach, while its exits fill", async () => {
+	it("blocks the opening orders of the tick that finds the breach, while its reducing orders fill", async () => {
 		const { read, model, clock, store, exchange } = await setUpDrawdown();
 		await read(80);
 		model.targets = { "BTC-USDT": 0.5, "ETH-USDT": 0.4 };
@@ -447,6 +447,44 @@ describe("drawdown limit", () => {
 			"buy blocked",
 		]);
 		expect(exchange.canceled).toEqual(["resting"]);
+		await read(100, 100);
+		expect(exchange.canceled).toEqual(["resting", "resting", "resting"]);
+	});
+
+	it("cancels resting opening orders while the kill switch is engaged and quotes fail", async () => {
+		const { read, exchange, engine, marketData } = await setUpDrawdown();
+		exchange.openOrders = [openOrder("resting")];
+		engine.engageKillSwitch("test");
+		vi.spyOn(marketData, "getQuotes").mockRejectedValue(new Error("timeout"));
+		await expect(read(100)).rejects.toThrow("timeout");
+		expect(exchange.canceled).toEqual(["resting"]);
+	});
+
+	it.each(["withoutQuote", "withOldQuote"] as const)(
+		"does not count one bad quote again while there is no newer one (%s)",
+		async (problem) => {
+			const { read, marketData, isStopped } = await setUpDrawdown();
+			await read(10);
+			marketData[problem] = ["BTC-USDT"];
+			await read(10, 10, 10);
+			expect(isStopped()).toBe(false);
+			marketData[problem] = [];
+			await read(10);
+			expect(isStopped()).toBe(false);
+			await read(10);
+			expect(isStopped()).toBe(true);
+		},
+	);
+
+	it("does not raise the peak when a quote arrives only after the account was valued", async () => {
+		const { read, marketData, peak } = await setUpDrawdown();
+		await read(200);
+		const getQuotes = marketData.getQuotes.bind(marketData);
+		vi.spyOn(marketData, "getQuotes")
+			.mockResolvedValueOnce([])
+			.mockImplementation(async (ids) => getQuotes(ids));
+		await read(200);
+		expect(peak()).toBe("10000");
 	});
 
 	it("cancels resting opening orders in every tick while the kill switch is engaged", async () => {
@@ -459,7 +497,7 @@ describe("drawdown limit", () => {
 		expect(exchange.canceled).toEqual(["resting", "resting"]);
 	});
 
-	it("still fills exits and cancels the other orders when one cancellation fails", async () => {
+	it("still fills reducing orders and cancels the other orders when one cancellation fails", async () => {
 		const { read, model, clock, exchange, engine, statuses, eventCount } = await setUpDrawdown();
 		exchange.openOrders = [openOrder("stuck"), openOrder("resting")];
 		const cancelOrder = exchange.cancelOrder.bind(exchange);
