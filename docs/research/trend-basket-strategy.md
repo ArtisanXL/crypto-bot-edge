@@ -104,10 +104,11 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 | Entry strictly above earlier closes, not at or above | They differ only on an exact tie, where a flat price could trigger a buy |
 | Size cap of 100% instead of 200% | No leverage, so it runs on spot |
 | 12 coins instead of 20 | The owner's proposal; fewer small orders |
+| No gold-backed tokens | The owner's decision; the paper names only stablecoins and wrapped tokens |
 
 **Universe.** Reselect on the first day of each UTC month, using only data from before that day ([ADR 0006](../adr/0006-reselect-the-trend-basket-universe-monthly.md)):
 
-- Eligible: a USDT spot pair listed for at least 365 days, with a median daily volume above $2M over 30 days. Exclude stablecoins, wrapped tokens and leveraged tokens.
+- Eligible: a USDT spot pair listed for at least 365 days, with a median daily volume above $2M over 30 days. Exclude stablecoins, wrapped tokens, leveraged tokens and gold-backed tokens such as PAXG. The last group is the owner's decision: they follow gold, not a crypto trend.
 - Take the top 12 by that median volume. With fewer than 12, the unused shares stay in cash; `N` is always 12.
 - Sell a coin that leaves the universe at once, even if its trend continues.
 

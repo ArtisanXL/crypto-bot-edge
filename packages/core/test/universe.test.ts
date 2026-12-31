@@ -117,6 +117,21 @@ describe("selecting the universe", () => {
 		expect(UNIVERSE_EXCLUSIONS.reviewedOn).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
 	});
 
+	it("excludes gold-backed tokens at any volume", () => {
+		const { universe, rejected } = select([
+			candidate("PAXG", 9e9),
+			candidate("XAUT", 9e9),
+			candidate("BTC"),
+		]);
+		expect(universe).toEqual(["BTC-USDT"]);
+		expect(rejected).toEqual(
+			new Map([
+				["PAXG-USDT", "excluded-asset"],
+				["XAUT-USDT", "excluded-asset"],
+			]),
+		);
+	});
+
 	it("takes only spot instruments quoted in USDT", () => {
 		const { universe, rejected } = select([
 			candidate("PERP", undefined, { marketType: "perpetual" }),

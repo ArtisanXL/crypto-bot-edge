@@ -1,4 +1,4 @@
-export type ExclusionCategory = "stablecoin" | "fiat" | "wrapped" | "leveraged";
+export type ExclusionCategory = "stablecoin" | "fiat" | "wrapped" | "gold" | "leveraged";
 
 export interface ExclusionList {
 	/** UTC day on which the list was last reviewed, as `YYYY-MM-DD`. */
@@ -32,6 +32,7 @@ const ASSETS: Record<ExclusionCategory, ReadonlyArray<string>> = {
 	],
 	fiat: ["AUD", "EUR", "GBP"],
 	wrapped: ["BETH", "BNSOL", "WBETH", "WBTC", "WNXM"],
+	gold: ["PAXG", "XAUT"],
 	leveraged: [
 		"1INCHDOWN",
 		"1INCHUP",
@@ -93,7 +94,7 @@ const ASSETS: Record<ExclusionCategory, ReadonlyArray<string>> = {
 export const UNIVERSE_EXCLUSIONS: ExclusionList = {
 	reviewedOn: "2026-12-31",
 	assets: new Map(
-		(["stablecoin", "fiat", "wrapped", "leveraged"] as const).flatMap((category) =>
+		(["stablecoin", "fiat", "wrapped", "gold", "leveraged"] as const).flatMap((category) =>
 			ASSETS[category].map((asset) => [asset, category] as const),
 		),
 	),
