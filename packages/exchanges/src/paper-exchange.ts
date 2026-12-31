@@ -8,7 +8,7 @@ import type {
 	OrderReport,
 	Quote,
 } from "@crypto-bot-edge/core";
-import { Decimal, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
+import { Decimal, isValidQuote, midPrice, roundToWorseTick } from "@crypto-bot-edge/core";
 
 /** Decimal values are stored as strings. */
 export interface PaperLedger {
@@ -57,7 +57,7 @@ export class MemoryPaperStore implements PaperStore {
 export interface PaperExchangeOptions {
 	marketData: MarketData;
 	store: PaperStore;
-	/** Values positions that have no quote. */
+	/** Values positions that have no valid quote. */
 	lastPrices: Pick<AccountStore, "getLastPrices">;
 	initialCash: Decimal;
 	/** Taker fee as a fraction of filled value. */
@@ -90,11 +90,13 @@ export class PaperExchange implements Exchange {
 		this.#options = options;
 	}
 
-	/** Throws when a position has neither a quote nor a last price. */
+	/** Throws when a position has neither a valid quote nor a last price. */
 	async getSnapshot(): Promise<AccountSnapshot> {
 		const { marketData, lastPrices } = this.#options;
 		const quotes = await marketData.getQuotes(Object.keys(this.#ledger().positions));
-		const quotedPrices = new Map(quotes.map((quote) => [quote.instrumentId, midPrice(quote)]));
+		const quotedPrices = new Map(
+			quotes.filter(isValidQuote).map((quote) => [quote.instrumentId, midPrice(quote)]),
+		);
 		const storedPrices = lastPrices.getLastPrices();
 		const { cash, positions } = this.#ledger();
 		const quantities = new Map(
@@ -121,7 +123,7 @@ export class PaperExchange implements Exchange {
 		if (existing) {
 			return toReport(existing);
 		}
-		if (!instrument || !quote) {
+		if (!instrument || !quote || !isValidQuote(quote)) {
 			return toReport(this.#refuse(order, "no-market-data"));
 		}
 		return toReport(this.#fill(order, instrument, quote));

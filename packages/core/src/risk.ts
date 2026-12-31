@@ -1,7 +1,7 @@
 import { Decimal, ZERO } from "./decimal.ts";
 import type { AccountSnapshot, OrderSide } from "./exchange.ts";
 import type { Instrument, Quote } from "./market.ts";
-import { midPrice } from "./market.ts";
+import { isValidQuote, midPrice } from "./market.ts";
 
 export interface RiskLimits {
 	/** Largest absolute position value per instrument, as a fraction of equity. */
@@ -12,14 +12,21 @@ export interface RiskLimits {
 	maxDailyLoss: Decimal;
 	/** Oldest quote that may back an opening order, in milliseconds. */
 	maxQuoteAgeMs: number;
+	/**
+	 * Largest sum of absolute position values without a fresh quote, as a fraction of equity.
+	 * Above it, every opening order is refused.
+	 */
+	maxUnpricedWeight: Decimal;
 }
 
 export interface RiskContext {
 	limits: RiskLimits;
 	snapshot: AccountSnapshot;
 	instruments: ReadonlyMap<string, Instrument>;
-	/** Must cover the ordered instrument and every open position. */
+	/** The ordered instrument always needs a fresh quote here. */
 	quotes: ReadonlyMap<string, Quote>;
+	/** Last stored mid prices. They value other positions that have no fresh quote. */
+	lastPrices: ReadonlyMap<string, Decimal>;
 	now: number;
 	killSwitchEngaged: boolean;
 	dailyLossLimitHit: boolean;
@@ -51,8 +58,7 @@ function reject(reason: RiskRejection): RiskVerdict {
 function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
 	return (
 		quote !== undefined &&
-		quote.bid.gt(0) &&
-		quote.ask.gte(quote.bid) &&
+		isValidQuote(quote) &&
 		Math.abs(context.now - quote.timestamp) <= context.limits.maxQuoteAgeMs
 	);
 }
@@ -101,12 +107,21 @@ export function evaluateOrder(
 	}
 
 	let gross = ZERO;
+	let unpriced = ZERO;
 	for (const [instrumentId, quantity] of projected) {
 		const quote = quotes.get(instrumentId);
-		if (!isFresh(quote, context)) {
+		const hasFreshQuote = isFresh(quote, context);
+		if (!hasFreshQuote && instrumentId === order.instrumentId) {
 			return reject("stale-quote");
 		}
-		const value = quantity.abs().times(midPrice(quote));
+		const price = hasFreshQuote ? midPrice(quote) : context.lastPrices.get(instrumentId);
+		if (!price?.gt(0)) {
+			return reject("stale-quote");
+		}
+		const value = quantity.abs().times(price);
+		if (!hasFreshQuote) {
+			unpriced = unpriced.plus(value);
+		}
 		if (
 			instrumentId === order.instrumentId &&
 			value.gt(snapshot.equity.times(limits.maxPositionWeight))
@@ -114,6 +129,9 @@ export function evaluateOrder(
 			return reject("max-position-weight");
 		}
 		gross = gross.plus(value);
+	}
+	if (unpriced.gt(snapshot.equity.times(limits.maxUnpricedWeight))) {
+		return reject("stale-quote");
 	}
 	if (gross.gt(snapshot.equity.times(limits.maxGrossExposure))) {
 		return reject("max-gross-exposure");

@@ -30,6 +30,7 @@ export const tradingAccountConfigSchema = z.strictObject({
 		maxGrossExposure: decimalBetween(0, 1).prefault("1"),
 		maxDailyLoss: decimalBetween(0.0001, 1).prefault("0.03"),
 		maxQuoteAgeMs: z.int().positive().default(30_000),
+		maxUnpricedWeight: decimalBetween(0, 1).prefault("0"),
 	}),
 	execution: z.strictObject({
 		cashBuffer: decimalBetween(0, 0.5).prefault("0.01"),

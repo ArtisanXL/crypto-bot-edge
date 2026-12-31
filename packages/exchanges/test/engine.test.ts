@@ -6,6 +6,7 @@ import type {
 	Quote,
 	Strategy,
 	StrategyInput,
+	TradingAccountConfigInput,
 } from "@crypto-bot-edge/core";
 import {
 	AccountEngine,
@@ -32,6 +33,8 @@ class TestMarketData extends SyntheticMarketData {
 	/** Instruments whose newest candle has not arrived. */
 	withoutCandle: Array<string> = [];
 	withoutQuote: Array<string> = [];
+	/** Instruments whose quote has lost its bid. */
+	withoutBid: Array<string> = [];
 
 	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		const candles = await super.getCandles(request);
@@ -44,7 +47,9 @@ class TestMarketData extends SyntheticMarketData {
 		);
 		return quotes.map((quote) => ({
 			...quote,
-			bid: quote.bid.times(this.priceFactor),
+			bid: this.withoutBid.includes(quote.instrumentId)
+				? new Decimal(0)
+				: quote.bid.times(this.priceFactor),
 			ask: quote.ask.times(this.priceFactor),
 			timestamp: quote.timestamp - this.quoteDelayMs,
 		}));
@@ -80,13 +85,16 @@ class TestExchange extends PaperExchange {
 	}
 }
 
-function setUp(strategyOverrides: Partial<Strategy> = {}) {
+function setUp(
+	strategyOverrides: Partial<Strategy> = {},
+	risk: TradingAccountConfigInput["risk"] = {},
+) {
 	const clock = { time: START, now: () => clock.time };
 	const config = parseTradingAccountConfig({
 		id: "test",
 		mode: "paper",
 		strategy: { kind: "fixed-weight", interval: "1d", weights: WEIGHTS },
-		risk: {},
+		risk,
 		execution: {},
 		paper: { initialCash: "10000", feeRate: "0.001", slippageRate: "0.0005" },
 	});
@@ -442,6 +450,65 @@ describe("a missing quote", () => {
 		store.setLastPrices({ "OLD-USDT": { price: "1", timestamp: 0 } });
 		await engine.tick();
 		expect(Object.keys(store.getLastPrices())).toEqual(Object.keys(WEIGHTS));
+	});
+});
+
+async function openWhileUnpriced(
+	maxUnpricedWeight: string | undefined,
+	breakQuote: (marketData: TestMarketData) => void,
+	forgetPrice = false,
+) {
+	let targets = new Map([["BTC-USDT", 0.15]]);
+	const setup = setUp(
+		{ decide: () => ({ targets, state: null }) },
+		maxUnpricedWeight === undefined ? {} : { maxUnpricedWeight },
+	);
+	const { engine, createEngine, marketData, exchange, store, clock } = setup;
+	await engine.tick();
+	const lastPrice = store.getLastPrices()["BTC-USDT"];
+	breakQuote(marketData);
+	if (forgetPrice) {
+		const snapshot = await exchange.getSnapshot();
+		vi.spyOn(exchange, "getSnapshot").mockResolvedValue(snapshot);
+		store.setLastPrices({});
+	}
+	targets = new Map([
+		["BTC-USDT", 0.15],
+		["ETH-USDT", 0.15],
+	]);
+	clock.time += DAY_MS;
+	await createEngine().tick();
+	return { ...setup, lastPrice, latest: exchange.submitted.at(-1)?.instrumentId };
+}
+
+const dropQuote = (marketData: TestMarketData) => {
+	marketData.withoutQuote = ["BTC-USDT"];
+};
+
+const dropBid = (marketData: TestMarketData) => {
+	marketData.withoutBid = ["BTC-USDT"];
+};
+
+describe("the maximum unpriced weight", () => {
+	it("lets another instrument open while the holding without a quote is below it", async () => {
+		const { latest, statuses } = await openWhileUnpriced("0.2", dropQuote);
+		expect(latest).toBe("ETH-USDT");
+		expect(statuses()).toEqual(["filled", "filled"]);
+	});
+
+	it.each([
+		["the holding is above it", "0.1", false],
+		["it is left at its default", undefined, false],
+		["the holding has no stored price", "1", true],
+	])("holds every opening order back while %s", async (_name, limit, forgetPrice) => {
+		const { statuses } = await openWhileUnpriced(limit, dropQuote, forgetPrice);
+		expect(statuses()).toEqual(["filled", "planned"]);
+	});
+
+	it("keeps the last price when a quote has lost its bid", async () => {
+		const { store, lastPrice, statuses } = await openWhileUnpriced("0.1", dropBid);
+		expect(store.getLastPrices()["BTC-USDT"]).toEqual(lastPrice);
+		expect(statuses()).toEqual(["filled", "planned"]);
 	});
 });
 

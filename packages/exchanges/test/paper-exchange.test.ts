@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
 
 function createExchange(marketType: Instrument["marketType"] = "spot") {
-	const market = { hasQuotes: true };
+	const market = { hasQuotes: true, bid: "99" };
 	const lastPrices: LastPrices = {};
 	const marketData: MarketData = {
 		getInstruments: async (ids) =>
@@ -19,7 +19,7 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 		getQuotes: async (ids) =>
 			(market.hasQuotes ? ids : []).map((instrumentId) => ({
 				instrumentId,
-				bid: new Decimal(99),
+				bid: new Decimal(market.bid),
 				ask: new Decimal(101),
 				timestamp: 0,
 			})),
@@ -98,6 +98,15 @@ describe("PaperExchange", () => {
 		const refused = await submit("sell", "2", "refused");
 		expect(refused).toMatchObject({ status: "rejected", reason: "no-market-data" });
 		expect(await exchange.getOrder("X", "refused")).toEqual(refused);
+	});
+
+	it("neither fills nor values at a crossed quote", async () => {
+		const { exchange, submit, market, lastPrices } = createExchange();
+		await submit("buy", "2");
+		lastPrices["X"] = { price: "90", timestamp: 0 };
+		market.bid = "102";
+		expect(await submit("sell", "2")).toMatchObject({ reason: "no-market-data" });
+		expect((await exchange.getSnapshot()).equity.toString()).toBe("976.797");
 	});
 
 	it("rejects perpetuals", async () => {

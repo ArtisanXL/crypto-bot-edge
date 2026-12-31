@@ -2,7 +2,7 @@ import type { TradingAccountConfig } from "./config.ts";
 import { Decimal } from "./decimal.ts";
 import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
-import { midPrice } from "./market.ts";
+import { isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
@@ -26,9 +26,13 @@ export interface EngineDependencies {
 interface AccountView {
 	snapshot: AccountSnapshot;
 	instruments: ReadonlyMap<string, Instrument>;
+	/** Only valid quotes. */
 	quotes: ReadonlyMap<string, Quote>;
-	/** Covers the universe and every position, except instruments that never had a quote. */
-	lastPrices: LastPrices;
+	/**
+	 * Mid prices. Covers the universe and every position, except instruments that never
+	 * had a valid quote.
+	 */
+	lastPrices: ReadonlyMap<string, Decimal>;
 	riskDay: RiskDay;
 }
 
@@ -192,9 +196,7 @@ export class AccountEngine {
 			targets: new Map(Object.entries(cycle.targets)),
 			snapshot: view.snapshot,
 			instruments: view.instruments,
-			prices: new Map(
-				Object.entries(view.lastPrices).map(([id, { price }]) => [id, new Decimal(price)]),
-			),
+			prices: view.lastPrices,
 			cashBuffer: config.execution.cashBuffer,
 			...planning,
 		}).filter((trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId));
@@ -259,6 +261,7 @@ export class AccountEngine {
 					snapshot: view.snapshot,
 					instruments: view.instruments,
 					quotes: view.quotes,
+					lastPrices: view.lastPrices,
 					now: clock.now(),
 					killSwitchEngaged: store.getKillSwitch().engaged,
 					dailyLossLimitHit: view.riskDay.lossLimitHit,
@@ -305,10 +308,11 @@ export class AccountEngine {
 		const { config, strategy, marketData, exchange, store, clock } = this.#deps;
 		const snapshot = await exchange.getSnapshot();
 		const instrumentIds = [...new Set([...strategy.universe, ...snapshot.positions.keys()])];
-		const [instruments, quotes] = await Promise.all([
+		const [instruments, allQuotes] = await Promise.all([
 			marketData.getInstruments(instrumentIds),
 			marketData.getQuotes(instrumentIds),
 		]);
+		const quotes = allQuotes.filter(isValidQuote);
 		const storedPrices = store.getLastPrices();
 		const lastPrices: LastPrices = {
 			...Object.fromEntries(
@@ -338,7 +342,9 @@ export class AccountEngine {
 			snapshot,
 			instruments: new Map(instruments.map((instrument) => [instrument.id, instrument])),
 			quotes: new Map(quotes.map((quote) => [quote.instrumentId, quote])),
-			lastPrices,
+			lastPrices: new Map(
+				Object.entries(lastPrices).map(([id, { price }]) => [id, new Decimal(price)]),
+			),
 			riskDay,
 		};
 	}

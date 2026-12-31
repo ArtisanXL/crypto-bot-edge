@@ -50,3 +50,8 @@ export interface MarketData {
 export function midPrice(quote: Quote): Decimal {
 	return quote.bid.plus(quote.ask).div(2);
 }
+
+/** A quote with a missing side or crossed prices must never set a price. */
+export function isValidQuote(quote: Quote): boolean {
+	return quote.bid.gt(0) && quote.ask.gte(quote.bid);
+}
