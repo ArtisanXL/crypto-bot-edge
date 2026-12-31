@@ -11,12 +11,20 @@ A rule that turns closed candles into a target portfolio. It never creates order
 _Avoid_: Bot, algorithm, signal
 
 **Universe**:
-The fixed set of instruments a strategy may hold.
+The set of instruments a strategy may hold at one decision. It is either fixed or set by reselection.
 _Avoid_: Watchlist, symbols
 
+**Reselection**:
+The scheduled rebuild of a universe by a written rule that uses only data available at that moment.
+_Avoid_: Rebalance, coin picking
+
 **Trend basket**:
-A strategy idea that holds a basket of coins, each only while it is trending. Also called "trend bucket" by the owner.
+A long-only strategy that holds a basket of coins, each only while its trend models are long. Also called "trend bucket" by the owner.
 _Avoid_: Trend-strength buckets
+
+**Trend model**:
+One breakout rule with one lookback, applied to one instrument. It is either long or flat, and a trend basket combines several per instrument.
+_Avoid_: Signal, indicator
 
 **Target portfolio**:
 The weights, as fractions of equity, that a strategy wants to hold. Whatever is not listed is held as cash.
