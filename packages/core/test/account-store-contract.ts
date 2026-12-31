@@ -1,0 +1,191 @@
+import { describe, expect, it } from "vite-plus/test";
+import type {
+	AccountEvent,
+	AccountStore,
+	CycleRecord,
+	CycleSave,
+	OrderRecord,
+} from "../src/index.ts";
+
+export interface AccountStoreHarness {
+	/** Runs a task on the account's store. A durable store restarts before every task. */
+	access: <T>(task: (store: AccountStore) => T) => Promise<T>;
+	/** Every appended event, oldest first. */
+	readEvents: () => Promise<Array<AccountEvent>>;
+}
+
+const CREATED_AT = Date.UTC(2026, 0, 2, 0, 5);
+
+function createCycle(id: string): CycleRecord {
+	return {
+		id,
+		kind: "rebalance",
+		candleOpenTime: Date.UTC(2026, 0, 1),
+		targets: { "BTC-USDT": 0.15 },
+		createdAt: CREATED_AT,
+	};
+}
+
+function createOrder(clientOrderId: string, changes: Partial<OrderRecord> = {}): OrderRecord {
+	return {
+		clientOrderId,
+		cycleId: "first",
+		instrumentId: "BTC-USDT",
+		side: "buy",
+		quantity: "0.015",
+		reduceOnly: false,
+		status: "planned",
+		reason: null,
+		filledQuantity: "0",
+		averagePrice: null,
+		fee: "0",
+		createdAt: CREATED_AT,
+		updatedAt: CREATED_AT,
+		...changes,
+	};
+}
+
+/** The behavior every account store must have. `open` returns an account without any data. */
+export function describeAccountStore(name: string, open: () => Promise<AccountStoreHarness>): void {
+	describe(`${name} account store contract`, () => {
+		it("reads as empty before anything is saved", async () => {
+			const { access, readEvents } = await open();
+			await access((store) => {
+				expect(store.getKillSwitch()).toEqual({ engaged: false, reason: null, changedAt: null });
+				expect(store.getRiskDay()).toBeNull();
+				expect(store.getStrategyState()).toBeNull();
+				expect(store.hasCycle("first")).toBe(false);
+				expect(store.getLatestCycle()).toBeNull();
+				expect(store.getOrdersByStatus(["planned"])).toEqual([]);
+				expect(store.getRecentOrders(10)).toEqual([]);
+			});
+			expect(await readEvents()).toEqual([]);
+		});
+
+		it("keeps the kill switch, the risk day and events", async () => {
+			const { access, readEvents } = await open();
+			const killSwitch = { engaged: true, reason: "test", changedAt: CREATED_AT };
+			const riskDay = {
+				day: "2026-01-02",
+				startEquity: "10000",
+				lastEquity: "9600",
+				lossLimitHit: true,
+			};
+			const events = [
+				{ time: CREATED_AT, type: "first", data: { value: "1" } },
+				{ time: CREATED_AT, type: "second", data: { nested: [null, true] } },
+			];
+			await access((store) => {
+				store.setKillSwitch(killSwitch);
+				store.setRiskDay(riskDay);
+				for (const event of events) {
+					store.appendEvent(event);
+				}
+			});
+			await access((store) => {
+				expect(store.getKillSwitch()).toEqual(killSwitch);
+				expect(store.getRiskDay()).toEqual(riskDay);
+			});
+			expect(await readEvents()).toEqual(events);
+		});
+
+		it("saves a cycle with its orders and strategy state", async () => {
+			const { access } = await open();
+			const cycle = createCycle("first");
+			const orders = [createOrder("a"), createOrder("b")];
+			await access((store) => {
+				store.saveCycle({ cycle, orders, strategyState: { closes: [1, 2] } });
+			});
+			await access((store) => {
+				expect(store.hasCycle("first")).toBe(true);
+				expect(store.getLatestCycle()).toEqual(cycle);
+				expect(store.getOrdersByStatus(["planned"])).toEqual(orders);
+				expect(store.getStrategyState()).toEqual({ closes: [1, 2] });
+			});
+		});
+
+		it("keeps the strategy state when a cycle has none, and replaces it with null", async () => {
+			const { access } = await open();
+			await access((store) => {
+				store.saveCycle({ cycle: createCycle("first"), orders: [], strategyState: "kept" });
+				store.saveCycle({ cycle: createCycle("second"), orders: [] });
+			});
+			await access((store) => {
+				expect(store.getLatestCycle()?.id).toBe("second");
+				expect(store.getStrategyState()).toBe("kept");
+				store.saveCycle({ cycle: createCycle("third"), orders: [], strategyState: null });
+			});
+			await access((store) => {
+				expect(store.getStrategyState()).toBeNull();
+			});
+		});
+
+		it("updates orders in place and lists them by age and status", async () => {
+			const { access } = await open();
+			const filled = createOrder("a", { status: "filled", filledQuantity: "0.015", fee: "1.5" });
+			const expired = createOrder("b", { status: "expired", reason: "superseded" });
+			const added = createOrder("c", { cycleId: "second" });
+			await access((store) => {
+				store.saveCycle({
+					cycle: createCycle("first"),
+					orders: [createOrder("a"), createOrder("b")],
+				});
+				store.saveOrder(filled);
+				store.saveCycle({ cycle: createCycle("second"), orders: [expired, added] });
+			});
+			await access((store) => {
+				expect(store.getOrdersByStatus(["planned"])).toEqual([added]);
+				expect(store.getOrdersByStatus(["expired", "filled"])).toEqual([filled, expired]);
+				expect(store.getOrdersByStatus([])).toEqual([]);
+				expect(store.getRecentOrders(2)).toEqual([added, expired]);
+			});
+		});
+
+		it.each<{ failure: string; id: string; strategyState: unknown }>([
+			{ failure: "the cycle already exists", id: "first", strategyState: "changed" },
+			{ failure: "the strategy state cannot be stored", id: "second", strategyState: () => null },
+		])("changes nothing when $failure", async ({ id, strategyState }) => {
+			const { access } = await open();
+			const cycle = createCycle("first");
+			const order = createOrder("a");
+			await access((store) => {
+				store.saveCycle({ cycle, orders: [order], strategyState: "kept" });
+			});
+			await access((store) => {
+				const save: CycleSave = {
+					cycle: { ...createCycle(id), targets: {} },
+					orders: [createOrder("a", { status: "expired" }), createOrder("b")],
+				};
+				expect(() => {
+					store.saveCycle(Object.assign(save, { strategyState }));
+				}).toThrow();
+			});
+			await access((store) => {
+				expect(store.hasCycle("second")).toBe(false);
+				expect(store.getLatestCycle()).toEqual(cycle);
+				expect(store.getRecentOrders(10)).toEqual([order]);
+				expect(store.getStrategyState()).toBe("kept");
+			});
+		});
+
+		it("does not share saved or loaded values with the caller", async () => {
+			const { access } = await open();
+			await access((store) => {
+				const saved = { cycle: createCycle("first"), orders: [createOrder("a")] };
+				const savedState = [1];
+				store.saveCycle({ ...saved, strategyState: savedState });
+				saved.cycle.targets["BTC-USDT"] = 1;
+				Object.assign(saved.orders[0] ?? {}, { status: "filled" });
+				savedState.push(2);
+				Object.assign(store.getLatestCycle()?.targets ?? {}, { "BTC-USDT": 1 });
+				Object.assign(store.getRecentOrders(1)[0] ?? {}, { status: "filled" });
+				Object.assign(store.getStrategyState() ?? {}, { 0: 9 });
+			});
+			await access((store) => {
+				expect(store.getLatestCycle()).toEqual(createCycle("first"));
+				expect(store.getOrdersByStatus(["planned"])).toEqual([createOrder("a")]);
+				expect(store.getStrategyState()).toEqual([1]);
+			});
+		});
+	});
+}
