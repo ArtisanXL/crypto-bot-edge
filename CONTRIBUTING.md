@@ -70,8 +70,9 @@ The full list is in [CLAUDE.md](CLAUDE.md) and applies to people and coding agen
 
 1. Implement the `Strategy` interface from `packages/core/src/strategy.ts` in `packages/core/src/strategies`. It receives closed candles and returns target weights, never orders.
 2. Add its configuration schema and factory in `packages/core/src/config.ts`, and export it from `packages/core/src/index.ts`.
-3. Test its decisions, including flat and extreme prices, and the first run without saved state.
-4. Change `version` whenever the same input could give a different decision.
+3. Test its decisions, including flat and extreme prices, and the first run without saved state, missed candles, and gaps in the history.
+4. List every setting that can change a decision in `parameters`, and change `version` whenever the same input could give a different decision. Either change discards the saved state.
+5. Set `history` to the candles needed with saved state, and to those needed to rebuild it.
 
 When you report results:
 

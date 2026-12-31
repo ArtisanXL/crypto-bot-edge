@@ -38,12 +38,16 @@ export interface CandleRequest {
 	interval: CandleInterval;
 	/** Open time of the newest candle to return, UTC epoch ms. */
 	lastOpenTime: number;
+	/** Largest number of candles to return. Intervals without a candle do not count. */
 	count: number;
 }
 
 export interface MarketData {
 	getInstruments(instrumentIds: ReadonlyArray<string>): Promise<Array<Instrument>>;
-	/** Returns candles ordered from oldest to newest. */
+	/**
+	 * Returns the newest candles up to `lastOpenTime`, ordered from oldest to newest. Returns fewer
+	 * than `count` only when no more exist, and throws when it cannot tell.
+	 */
 	getCandles(request: CandleRequest): Promise<Array<Candle>>;
 	getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>>;
 }

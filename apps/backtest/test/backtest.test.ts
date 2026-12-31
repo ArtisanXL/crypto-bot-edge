@@ -38,11 +38,12 @@ const followsYesterday: Strategy = {
 	version: "1",
 	interval: "1d",
 	universe: ["BTC-USDT", "ETH-USDT", "SOL-USDT"],
-	lookback: 1,
+	parameters: null,
+	history: { withState: 1, withoutState: 1 },
 	decide: ({ universe, candles }) => ({
 		targets: new Map(
 			universe.map((id) => {
-				const candle = candles.get(id)?.[0];
+				const candle = candles.get(id)?.at(-1);
 				return [id, candle && candle.close > candle.open ? 0.15 : 0];
 			}),
 		),
@@ -172,7 +173,8 @@ describe("a coin that stops trading", () => {
 			version: "1",
 			interval: "1d",
 			universe: ["GONE-USDT", "KEPT-USDT"],
-			lookback: 1,
+			parameters: null,
+			history: { withState: 1, withoutState: 1 },
 			decide: ({ candleOpenTime }) => {
 				const day = candleOpenTime + DAY_MS;
 				const isHeld = day < sellFrom || day >= buyAgainFrom;

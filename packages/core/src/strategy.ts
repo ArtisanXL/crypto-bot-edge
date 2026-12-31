@@ -15,11 +15,16 @@ export interface StrategyInput {
 	/** Ids of all instruments that the strategy may hold, frozen ones included. */
 	universe: ReadonlyArray<string>;
 	/**
-	 * Closed candles by instrument id, oldest first, exactly `lookback` per instrument.
-	 * A frozen instrument has no entry. Its target is ignored, and its state must be kept.
+	 * Closed candles by instrument id, oldest first. An instrument that the state covers has
+	 * `history.withState` candles, plus one for each interval since the newest candle that its
+	 * state includes, so that missed candles can be replayed. Any other has `history.withoutState`.
+	 * It has fewer when fewer exist, and intervals without a candle are left out. A frozen instrument has no entry. Its target is ignored, and its state must be kept.
 	 */
 	candles: ReadonlyMap<string, ReadonlyArray<Candle>>;
-	/** Value returned by the previous decision, or null on the first one. */
+	/**
+	 * Value returned by the previous decision, or null without one. Null also after a change of
+	 * the strategy's id, version, interval or parameters.
+	 */
 	state: JsonValue;
 }
 
@@ -37,15 +42,24 @@ export interface StrategyDecision {
 	state: JsonValue;
 }
 
+/** Numbers of available closed candles, not of calendar days. Both are at least 1. */
+export interface CandleHistory {
+	/** Enough to decide one candle for an instrument that the state covers. */
+	withState: number;
+	/** Enough to rebuild the state of an instrument from candles alone. */
+	withoutState: number;
+}
+
 /** Must be deterministic: the same input always gives the same decision. */
 export interface Strategy {
 	readonly id: string;
 	/** Change this whenever the same input could give a different decision. */
 	readonly version: string;
+	/** Everything configurable that can change a decision, apart from interval and universe. */
+	readonly parameters: JsonValue;
 	readonly interval: CandleInterval;
 	readonly universe: ReadonlyArray<string>;
-	/** Number of closed candles needed for a decision. */
-	readonly lookback: number;
+	readonly history: CandleHistory;
 	decide(input: StrategyInput): StrategyDecision;
 }
 

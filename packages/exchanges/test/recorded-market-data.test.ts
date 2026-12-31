@@ -149,6 +149,19 @@ describe("recorded candles", () => {
 	});
 });
 
+describe("a history with a gap", () => {
+	it("counts available candles, not calendar days", async () => {
+		const { marketData } = setUp([], [-9, -8, -4, -1, 0]);
+		const candles = await marketData.getCandles({
+			instrumentId: "ABC-USDT",
+			interval: "1d",
+			count: 3,
+			lastOpenTime: DAY - DAY_MS,
+		});
+		expect(candles.map((candle) => candle.close)).toEqual([102, 106, 109]);
+	});
+});
+
 describe("valuing the account", () => {
 	it("creates no cycle and no order, even when the day has no decision yet", async () => {
 		const { engine, store, clock } = setUp([volumeAt(5, "1", "100")]);

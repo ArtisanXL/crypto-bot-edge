@@ -5,12 +5,12 @@ import type {
 	CycleSave,
 	DrawdownState,
 	ExecutedCounts,
-	JsonValue,
 	KillSwitchState,
 	LastPrices,
 	OrderRecord,
 	OrderStatus,
 	RiskDay,
+	StrategyStateRecord,
 } from "@crypto-bot-edge/core";
 import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
 
@@ -22,6 +22,9 @@ const MIGRATIONS = [
 	CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
 	CREATE TABLE paper_orders (client_order_id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
 ];
+
+/** The first release kept unbound state under `strategy-state`, which a rollback still reads. */
+const STRATEGY_STATE_KEY = "bound-strategy-state";
 
 export function migrate(storage: DurableObjectStorage): void {
 	storage.transactionSync(() => {
@@ -88,16 +91,22 @@ export class SqlAccountStore implements AccountStore {
 		this.#storage.kv.put("last-prices", prices);
 	}
 
-	getStrategyState(): JsonValue {
-		return this.#storage.kv.get<JsonValue>("strategy-state") ?? null;
+	getStrategyState(): StrategyStateRecord | null {
+		return this.#storage.kv.get<StrategyStateRecord>(STRATEGY_STATE_KEY) ?? null;
 	}
 
 	getExecutedCounts(): ExecutedCounts {
 		return this.#storage.kv.get<ExecutedCounts>("executed-counts") ?? {};
 	}
 
-	hasCycle(id: string): boolean {
-		return this.#storage.sql.exec("SELECT 1 FROM cycles WHERE id = ?", id).toArray().length > 0;
+	getLastDecisionTime(): number | null {
+		const [row] = this.#storage.sql
+			.exec<{ createdAt: number }>(
+				`SELECT json_extract(body, '$.createdAt') AS createdAt FROM cycles
+				WHERE json_extract(body, '$.candleOpenTime') IS NOT NULL ORDER BY seq DESC LIMIT 1`,
+			)
+			.toArray();
+		return row?.createdAt ?? null;
 	}
 
 	getLatestCycle(): CycleRecord | null {
@@ -118,7 +127,7 @@ export class SqlAccountStore implements AccountStore {
 				this.saveOrder(order);
 			}
 			if (strategyState !== undefined) {
-				this.#storage.kv.put("strategy-state", strategyState);
+				this.#storage.kv.put(STRATEGY_STATE_KEY, strategyState);
 			}
 			if (executedCounts !== undefined) {
 				this.#storage.kv.put("executed-counts", executedCounts);

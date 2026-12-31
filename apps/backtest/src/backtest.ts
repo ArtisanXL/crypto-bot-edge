@@ -210,9 +210,10 @@ function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
 	return {
 		id: "buy-and-hold",
 		version: "1",
+		parameters: null,
 		interval,
 		universe,
-		lookback: 1,
+		history: { withState: 1, withoutState: 1 },
 		decide: ({ universe: instrumentIds, candles, state }) => {
 			const previous = buyAndHoldStateSchema.parse(state ?? {});
 			const holdings = instrumentIds.map((id) => {
