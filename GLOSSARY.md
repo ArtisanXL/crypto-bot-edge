@@ -42,6 +42,10 @@ _Avoid_: Unresolved order, open signal
 The largest gap between a position and its target, as a fraction of the target, that is left alone while no change is pending.
 _Avoid_: Threshold, tolerance
 
+**Available cash**:
+The cash that the buys of one cycle may use: cash on the account plus the expected net proceeds of sales that can execute now, less the cash buffer.
+_Avoid_: Balance, free margin
+
 **Closed candle**:
 A candle whose full interval has passed in UTC. It is the only price history a strategy may see.
 _Avoid_: Bar, current candle

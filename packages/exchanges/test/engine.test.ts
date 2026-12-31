@@ -584,7 +584,16 @@ function setUpCounts(otherInstruments: Array<string> = []) {
 		},
 	);
 	setup.marketData.fixedPrice = 100;
-	const { clock, exchange, store, createEngine } = setup;
+	const { clock, exchange, store, createEngine, marketData } = setup;
+	const setMinimum = (minNotional: number) => {
+		const getInstruments = SyntheticMarketData.prototype.getInstruments.bind(marketData);
+		vi.spyOn(marketData, "getInstruments").mockImplementation(async (ids) =>
+			(await getInstruments(ids)).map((instrument) => ({
+				...instrument,
+				minNotional: new Decimal(minNotional),
+			})),
+		);
+	};
 	const decideNextDay = async (count: number) => {
 		model.count = count;
 		clock.time += DAY_MS;
@@ -594,7 +603,7 @@ function setUpCounts(otherInstruments: Array<string> = []) {
 	const position = async () =>
 		(await exchange.getSnapshot()).positions.get(COIN)?.toString() ?? "0";
 	const executedCount = () => store.getExecutedCounts()[COIN] ?? 0;
-	return { ...setup, model, decideNextDay, trades, position, executedCount };
+	return { ...setup, model, setMinimum, decideNextDay, trades, position, executedCount };
 }
 
 describe("a change in the number of long models", () => {
@@ -662,14 +671,8 @@ describe("a change in the number of long models", () => {
 	});
 
 	it("stays pending while the change is below the exchange minimum", async () => {
-		const { marketData, decideNextDay, trades, executedCount } = setUpCounts();
-		const getInstruments = marketData.getInstruments.bind(marketData);
-		vi.spyOn(marketData, "getInstruments").mockImplementation(async (ids) =>
-			(await getInstruments(ids)).map((instrument) => ({
-				...instrument,
-				minNotional: new Decimal(150),
-			})),
-		);
+		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
+		setMinimum(150);
 		await decideNextDay(9);
 		await decideNextDay(10);
 		expect(trades()).toEqual(["buy 9"]);
@@ -727,6 +730,150 @@ describe("a change in the number of long models", () => {
 		await decideNextDay(6);
 		expect(trades()).toEqual(["buy 6", "sell 6", "buy 6"]);
 		expect(executedCount()).toBe(6);
+	});
+});
+
+describe("a position near the exchange minimum", () => {
+	it("is reported as dust once, and closed when it is above the minimum", async () => {
+		const { setMinimum, marketData, decideNextDay, trades, store, position } = setUpCounts();
+		await decideNextDay(1);
+		setMinimum(150);
+		for (let day = 0; day < 3; day += 1) {
+			await decideNextDay(0);
+		}
+		expect(trades()).toEqual(["buy 1"]);
+		expect(store.orders.size).toBe(1);
+		const dustEvents = store.events.filter(({ type }) => type === "dust-found");
+		expect(dustEvents.map(({ data }) => data)).toEqual([
+			{ cycleId: [...store.cycles.keys()][1], instrumentId: COIN, quantity: "1" },
+		]);
+		expect(store.getLatestCycle()?.dust).toEqual([COIN]);
+
+		marketData.fixedPrice = 160;
+		await decideNextDay(0);
+		expect(trades()).toEqual(["buy 1", "sell 1"]);
+		expect(await position()).toBe("0");
+		expect(store.getLatestCycle()?.dust).toEqual([]);
+	});
+
+	it("is not reported again after a day on which it was frozen", async () => {
+		const { model, setMinimum, createEngine, marketData, clock, store } = setUpCounts(["ETH-USDT"]);
+		const decideAfterGrace = async () => {
+			clock.time += DAY_MS;
+			await createEngine().tick();
+		};
+		clock.time += 30 * 60_000;
+		model.count = 1;
+		await decideAfterGrace();
+		setMinimum(150);
+		model.count = 0;
+		await decideAfterGrace();
+		marketData.withoutCandle = [COIN];
+		await decideAfterGrace();
+		marketData.withoutCandle = [];
+		await decideAfterGrace();
+		expect(store.cycles.size).toBe(4);
+		expect(store.events.filter(({ type }) => type === "dust-found")).toHaveLength(1);
+	});
+
+	it("is closed fully instead of leaving a remainder below the minimum", async () => {
+		const { setMinimum, decideNextDay, trades, position, executedCount } = setUpCounts();
+		await decideNextDay(5);
+		setMinimum(250);
+		await decideNextDay(2);
+		expect(trades()).toEqual(["buy 5", "sell 5"]);
+		expect(await position()).toBe("0");
+		expect(executedCount()).toBe(2);
+	});
+
+	it("stays pending when both the reduction and the remainder are below the minimum", async () => {
+		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
+		await decideNextDay(5);
+		setMinimum(350);
+		await decideNextDay(3);
+		expect(trades()).toEqual(["buy 5"]);
+		expect(executedCount()).toBe(5);
+	});
+});
+
+/** Starts with 100 of cash and three coins, at a price of 100 and with a minimum of 1. */
+function setUpShortOfCash(costs = { feeRate: "0.001", slippageRate: "0.0005" }) {
+	const model = { targets: {}, counts: {} };
+	const setup = setUp(
+		{
+			decide: () => ({
+				targets: new Map(Object.entries(model.targets)),
+				longModelCounts: new Map(Object.entries(model.counts)),
+				state: null,
+			}),
+		},
+		{ maxPositionWeight: "1", maxUnpricedWeight: "1" },
+		{
+			execution: { cashBuffer: "0", minTradeWeight: "0", driftBand: "0.2" },
+			paper: { initialCash: "100", ...costs },
+		},
+	);
+	setup.marketData.fixedPrice = 100;
+	const { clock, createEngine } = setup;
+	const decideNextDay = async (targets: Record<string, number>) => {
+		model.targets = targets;
+		model.counts = Object.fromEntries(Object.keys(targets).map((id) => [id, 1]));
+		clock.time += DAY_MS;
+		await createEngine().tick();
+	};
+	return { ...setup, decideNextDay };
+}
+
+describe("buys above the available cash", () => {
+	it("are all filled in part and stay pending until cash is there", async () => {
+		const { decideNextDay, exchange, statuses, store } = setUpShortOfCash();
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		await decideNextDay({ "BTC-USDT": 0.6, "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		const { cash, positions } = await exchange.getSnapshot();
+		expect(cash.toNumber()).toBeGreaterThanOrEqual(0);
+		expect(cash.toNumber()).toBeLessThan(0.2);
+		expect(positions.get("ETH-USDT")?.toNumber()).toBeCloseTo(0.2, 2);
+		expect(positions.get("SOL-USDT")?.toNumber()).toBeCloseTo(0.2, 2);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 1 });
+
+		await decideNextDay({ "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect(new Set(statuses())).toEqual(new Set(["filled"]));
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 0, "ETH-USDT": 1, "SOL-USDT": 1 });
+	});
+
+	it("do not count the proceeds of a coin without a quote", async () => {
+		const { decideNextDay, marketData, exchange, store } = setUpShortOfCash();
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		marketData.withoutQuote = ["BTC-USDT"];
+		await decideNextDay({ "ETH-USDT": 0.8 });
+		expect([...store.orders.values()].map(({ side, status }) => `${side} ${status}`)).toEqual([
+			"buy filled",
+			"sell rejected",
+			"buy filled",
+		]);
+		expect((await exchange.getSnapshot()).cash.toNumber()).toBeGreaterThanOrEqual(0);
+	});
+
+	it("do not count the proceeds of a frozen coin", async () => {
+		const { decideNextDay, marketData, exchange, statuses, clock } = setUpShortOfCash();
+		clock.time += 30 * 60_000;
+		await decideNextDay({ "BTC-USDT": 0.6 });
+		marketData.withoutCandle = ["BTC-USDT"];
+		await decideNextDay({ "ETH-USDT": 0.8 });
+		expect(statuses()).toEqual(["filled", "filled"]);
+		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT", "ETH-USDT"]);
+	});
+
+	it("leave no share to a coin without a quote", async () => {
+		const { decideNextDay, marketData, exchange } = setUpShortOfCash({
+			feeRate: "0",
+			slippageRate: "0",
+		});
+		await decideNextDay({ "BTC-USDT": 0.5 });
+		marketData.withoutQuote = ["SOL-USDT"];
+		await decideNextDay({ "BTC-USDT": 0.5, "ETH-USDT": 0.4, "SOL-USDT": 0.4 });
+		expect((await exchange.getSnapshot()).positions.get("ETH-USDT")?.toString()).toBe("0.4");
 	});
 });
 

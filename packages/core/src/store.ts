@@ -49,6 +49,8 @@ export interface CycleRecord {
 	/** Open time of the candle that was decided on, or null for a flatten. */
 	candleOpenTime: number | null;
 	targets: Record<string, number>;
+	/** Instruments held as dust, by id. Absent in cycles saved before dust was tracked. */
+	dust?: Array<string>;
 	createdAt: number;
 }
 

@@ -1,7 +1,7 @@
 import { Decimal, ZERO } from "./decimal.ts";
 import type { AccountSnapshot, OrderSide } from "./exchange.ts";
 import type { Instrument, Quote } from "./market.ts";
-import { isValidQuote, midPrice } from "./market.ts";
+import { isFreshQuote, midPrice } from "./market.ts";
 
 export interface RiskLimits {
 	/** Largest absolute position value per instrument, as a fraction of equity. */
@@ -56,11 +56,7 @@ function reject(reason: RiskRejection): RiskVerdict {
 }
 
 function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
-	return (
-		quote !== undefined &&
-		isValidQuote(quote) &&
-		Math.abs(context.now - quote.timestamp) <= context.limits.maxQuoteAgeMs
-	);
+	return quote !== undefined && isFreshQuote(quote, context.now, context.limits.maxQuoteAgeMs);
 }
 
 /**

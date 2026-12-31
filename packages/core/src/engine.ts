@@ -2,7 +2,7 @@ import type { TradingAccountConfig } from "./config.ts";
 import { Decimal } from "./decimal.ts";
 import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
-import { isValidQuote, midPrice } from "./market.ts";
+import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
@@ -245,32 +245,39 @@ export class AccountEngine {
 	}
 
 	async #planCycle(
-		cycle: CycleRecord,
+		cycleToPlan: Omit<CycleRecord, "dust">,
 		planning: CyclePlanning,
 		strategyState: JsonValue | undefined,
 	): Promise<void> {
-		const { config, store } = this.#deps;
+		const { config, store, clock } = this.#deps;
 		const { longModelCounts, ...limits } = planning;
 		const view = await this.#loadView();
-		const targets = new Map(Object.entries(cycle.targets));
+		const targets = new Map(Object.entries(cycleToPlan.targets));
 		const executedCounts = store.getExecutedCounts();
 		const uncertain = new Set(
 			store.getOrdersByStatus(UNRESOLVED_STATUSES).map((order) => order.instrumentId),
+		);
+		const freshQuotes = [...view.quotes.values()].filter((quote) =>
+			isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs),
 		);
 		const plan = planTrades({
 			targets,
 			snapshot: view.snapshot,
 			instruments: view.instruments,
 			prices: view.lastPrices,
+			quotes: view.quotes,
+			executable: new Set(freshQuotes.map((quote) => quote.instrumentId)),
+			feeRate: config.paper.feeRate,
+			slippageRate: config.paper.slippageRate,
 			cashBuffer: config.execution.cashBuffer,
 			pending: longModelCounts ? findPendingChanges(longModelCounts, executedCounts) : new Set(),
 			...limits,
 		});
-		const trades = plan.trades.filter(
-			(trade) => trade.reduceOnly || view.quotes.has(trade.instrumentId),
-		);
+		const knownDust = new Set(store.getLatestCycle()?.dust);
+		const frozenDust = [...knownDust].filter((id) => planning.frozen.has(id));
+		const cycle: CycleRecord = { ...cycleToPlan, dust: [...plan.dust, ...frozenDust] };
 		const orders = await Promise.all(
-			trades.map(async (trade): Promise<OrderRecord> => ({
+			plan.trades.map(async (trade): Promise<OrderRecord> => ({
 				clientOrderId: await createClientOrderId([
 					config.id,
 					cycle.id,
@@ -320,6 +327,10 @@ export class AccountEngine {
 		});
 		for (const instrumentId of planning.frozen) {
 			this.#record("instrument-frozen", { cycleId: cycle.id, instrumentId });
+		}
+		for (const instrumentId of [...plan.dust].filter((id) => !knownDust.has(id))) {
+			const quantity = view.snapshot.positions.get(instrumentId)?.toString() ?? "0";
+			this.#record("dust-found", { cycleId: cycle.id, instrumentId, quantity });
 		}
 	}
 

@@ -114,7 +114,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 
 		it("saves a cycle with its orders and strategy state", async () => {
 			const { access } = await open();
-			const cycle = createCycle("first");
+			const cycle = { ...createCycle("first"), dust: ["ETH-USDT"] };
 			const orders = [createOrder("a"), createOrder("b")];
 			await access((store) => {
 				store.saveCycle({ cycle, orders, strategyState: { closes: [1, 2] } });
