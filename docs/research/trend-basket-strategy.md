@@ -9,7 +9,7 @@ Research date: 2026-12-31. Items marked **(ours)** are inferences or design prop
 - **What it is.** A long-only breakout strategy over a basket of liquid coins. Each coin is held by several Donchian channel models with lookbacks from 5 to 360 days. A model buys at a new closing high and leaves on a trailing stop. Volatile coins get less money.
 - **Source.** [Zarattini, Pagani and Barbon, "Catching Crypto Trends"](https://concretumgroup.com/wp-content/uploads/2026/02/Catching-Crypto-Trends.pdf).
 - **Does evidence support it?** Better than for the bucket reading. The paper reports a net Sharpe of 1.57 and an 11% maximum drawdown for 20 coins, 2015 to March 2025. This is one historical study by the authors who designed the rule, and it includes crypto's strongest early years.
-- **Recommendation (ours).** Reproduce it on 12 fixed coins with the code committed to this repository, then paper trade. Do not build live execution before the reproduction passes the criteria in section 5.
+- **Recommendation (ours).** Reproduce it on 12 coins, reselected monthly, with the code committed to this repository. Paper trade only if it passes the criteria in section 5. Live trading is out of scope.
 
 An earlier test by the owner on 12 coins exists, but its code was not found, so its results cannot be checked yet. They are not used as evidence here.
 
@@ -75,7 +75,9 @@ This matters only if position size is ever scaled by trend strength. The basket 
 
 ## 4. Candidate specification
 
-Rules follow the paper. Deviations are **ours** and untested.
+Rules follow the paper. Deviations are **ours** and untested. The owner accepted this specification on 2026-12-31. It is not implemented yet.
+
+**Market.** Spot only, long only, no leverage. Idle cash stays in USDT and earns nothing.
 
 **Data.** Daily candles, 00:00 to 24:00 UTC. `C[t]` is the close of day `t`. `v[t]` is the 90-day standard deviation of daily returns times `sqrt(365)`.
 
@@ -86,7 +88,7 @@ upper[t] = max(C[t-n+1 .. t])
 lower[t] = min(C[t-n+1 .. t])
 mid[t]   = (upper[t] + lower[t]) / 2
 
-if flat and C[t] >= upper[t]:  long, stop[t] = mid[t]
+if flat and C[t] > max(C[t-n+1 .. t-1]):  long, stop[t] = mid[t]
 if long and C[t] < stop[t-1]:  flat
 if long and still held:        stop[t] = max(stop[t-1], mid[t])
 ```
@@ -99,17 +101,29 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 
 | Deviation from the paper | Reason |
 |---|---|
+| Entry strictly above earlier closes, not at or above | They differ only on an exact tie, where a flat price could trigger a buy |
 | Size cap of 100% instead of 200% | No leverage, so it runs on spot |
 | 12 coins instead of 20 | The owner's proposal; fewer small orders |
-| Universe fixed at the start of 2021, as a first run | Avoids choosing today's winners. The monthly point-in-time universe is the second run |
 
-**Resizing.** Trade when a model enters or exits, or when the weight is more than 20% away from target. A zero target always closes the position.
+**Universe.** Reselect on the first day of each UTC month, using only data from before that day ([ADR 0006](../adr/0006-reselect-the-trend-basket-universe-monthly.md)):
+
+- Eligible: a USDT spot pair listed for at least 365 days, with a median daily volume above $2M over 30 days. Exclude stablecoins, wrapped tokens and leveraged tokens.
+- Take the top 12 by that median volume. With fewer than 12, the unused shares stay in cash; `N` is always 12.
+- Sell a coin that leaves the universe at once, even if its trend continues.
+
+**Resizing.** Trade when a model enters or exits, or when the weight is more than 20% away from target. A zero target always closes the position. For this strategy, the exchange minimum order replaces the engine's floor of 1% of equity; smaller changes accumulate until they reach it. A model change that was blocked or expired stays pending until it is traded.
+
+**Cold start.** Rebuild every model from past candles, as if the strategy had always been running, and join trends that are already under way. The same path restores lost state.
+
+**Missing candles.** Freeze only the affected coin: no opening orders, keep its position, send an alert. The other coins decide as usual.
+
+**Drawdown limit.** When equity falls 20% below its peak, engage the kill switch. Strategy exits continue. Only the owner releases it, and the peak then restarts from current equity.
 
 **Timing.** Compute after the 00:00 UTC close from closed candles only. Assume fills at the 00:05 to 00:35 UTC volume-weighted price, never at the signal close. Repeat with a one-day delay as a stress test.
 
-**Order size.** With capital `K`, one model on one coin is worth at most `K / 108`. For $200 that is $1.85, and for $1,000 it is $9.26, before volatility scaling. Combine all models of a coin into one net order, and skip orders below the exchange minimum. Capital needs must be measured in the backtest with real minimum order values.
+**Order size.** With capital `K`, one model on one coin is worth at most `K / 108`. For 1,000 USDT, the design size and the starting cash in paper, that is 9.26 USDT before volatility scaling and about 3.30 USDT at 70% volatility. Combine all models of a coin into one net order, and skip orders below the exchange minimum. Report how many changes the minimum order delays.
 
-**Protective stop.** On the exchange, place one stop per coin below the lowest active model stop as crash protection. The strategy itself exits on the daily close.
+**Protective stop.** Not part of the backtest or paper. It is a precondition for live trading: one stop per coin on the exchange, below the lowest active model stop. The strategy itself exits on the daily close.
 
 ## 5. Backtest plan (ours)
 
@@ -121,29 +135,40 @@ weight = (1 / N) * (number of long models / 9) * min(0.25 / v[t], 1)
 4. A single 20-day entry model, to test whether nine lookbacks help.
 5. Random timing: the same holding periods placed on random dates, 1,000 draws. Shift all coins together, because independent shifts understate how much they move as one.
 
-**Pre-registered variants (four in total):** primary; monthly point-in-time universe; lookbacks of 20 days and longer only; idle cash earning a separately reported yield. Any later variant raises the count. Earlier strategies the owner tested before this one count too. Report the [Deflated Sharpe Ratio](https://papers.ssrn.com/abstract=2460551), which corrects for multiple testing and non-normal returns.
+**Pre-registered variants (three in total):**
+
+1. Primary: section 4 as written. It alone decides the outcome.
+2. Lookbacks of 20 days and longer only.
+3. A fixed universe: the 12 largest eligible coins on 2021-01-01.
+
+Variants 2 and 3 are for information. Any later variant raises the count. Earlier strategies the owner tested before this one count too. Report the [Deflated Sharpe Ratio](https://papers.ssrn.com/abstract=2460551), which corrects for multiple testing and non-normal returns.
 
 **Data split.** There is no clean historical holdout. The paper covers data to 19 March 2025, and the owner's earlier test covered the years up to the end of 2026. Report 2021 to March 2025 and April 2025 onward separately; only the second period is after the paper's sample. Paper trading from now on is the only fully unseen test.
 
-**Universe.** Use the 12 largest eligible coins by trailing volume on 2021-01-01, and keep coins that later collapsed or were delisted. The exact list must be recorded before the first run.
+**Data.** Daily candles from the [Binance public archive](https://github.com/binance/binance-public-data/), starting early enough to warm up the 360-day model before 2021-01-01. The bot is planned for OKX, so prices and volume ranks are an approximation. Before the first run, check a committed list of known delisted pairs against the archive. If any is missing, the result cannot be a pass, only inconclusive. Download outside CI and record a checksum of the data.
 
-**Costs.** Charge fee plus half-spread plus slippage on every fill. Run 10, 20 and 40 bps per side. For perpetuals, apply each historical funding payment while the position is open.
+**Delisted coins.** A coin without prices cannot be sold. When its eighth consecutive daily candle is missing, settle it 10% below its last price. The 10% is an assumption, not a measurement.
 
-**Metrics.** Net CAGR, Sharpe, Sortino, maximum drawdown, Calmar, turnover, cost drag, time invested, and results by year and by asset..
+**Costs.** Charge fee plus half-spread plus slippage on every fill. Run 10, 20 and 40 bps per side. Spot has no funding.
 
-**Kill criteria.** Do not move to paper trading if any of these holds at 20 bps per side:
+**Metrics.** Net CAGR, Sharpe, Sortino, maximum drawdown, Calmar, turnover, cost drag, time invested, and results by year and by asset.
 
+**Kill criteria.** Do not move to paper trading if any of these holds for the primary variant at 20 bps per side:
+
+- Maximum drawdown is 20% or more.
 - Net Sharpe is not above the volatility-sized basket without a trend filter.
 - The strategy beats fewer than 95% of the random-timing draws over the full period.
 - Net return after March 2025 is worse than the volatility-sized basket *and* drawdown is not smaller.
 - One coin supplies more than half of total profit.
 - A one-day delay removes more than half of the Sharpe.
 
+**Paper trading.** If no kill criterion holds, run paper for at least 90 days. Judge it by agreement with a backtest over the same days, not by profit, because 90 days cannot prove an edge.
+
 **Limited statistical power.** Twelve coins move together, so they are far fewer than twelve independent tests. Report block-bootstrap intervals. Expect long losing stretches: trend rules earn most of their profit in a few periods.
 
 ## 6. Costs and data
 
-Examples only; no exchange has been chosen. Checked 2026-12-31.
+Examples only. OKX is the first exchange; its spot fee and minimum orders still need checking. Checked 2026-12-31.
 
 | Item | Binance USD-M futures | Bybit |
 |---|---|---|
@@ -165,14 +190,10 @@ Implications (ours):
 - Alarms have ["guaranteed at-least-once execution"](https://developers.cloudflare.com/durable-objects/api/alarms), so a run can repeat. Key each run by strategy version, asset and candle open time. Use deterministic client order IDs, and reconcile actual positions before sending the difference to target.
 - Persist each model's position and trailing stop. With 12 coins and 9 lookbacks that is 108 small records, and they can be rebuilt by replaying candles after a loss.
 
-## 8. Open questions for the owner
+## 8. Open checks
 
-1. Which 12 coins did the earlier test use, and does its code still exist?
-2. Spot is assumed. Is that right?
-3. Which exchange and account fee tier?
-4. How much capital? Small accounts may fail minimum order sizes.
-5. What maximum drawdown is acceptable?
-6. Should idle cash earn yield? That adds platform and stablecoin risk that a price backtest does not show.
+1. Does the Binance archive hold delisted pairs?
+2. What are the OKX spot fee tier and minimum order sizes for the selected coins?
 
 ## Sources
 

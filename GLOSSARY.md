@@ -11,12 +11,20 @@ A rule that turns closed candles into a target portfolio. It never creates order
 _Avoid_: Bot, algorithm, signal
 
 **Universe**:
-The fixed set of instruments a strategy may hold.
+The set of instruments a strategy may hold at one decision. It is either fixed or set by reselection.
 _Avoid_: Watchlist, symbols
 
+**Reselection**:
+The scheduled rebuild of a universe by a written rule that uses only data available at that moment.
+_Avoid_: Rebalance, coin picking
+
 **Trend basket**:
-A strategy idea that holds a basket of coins, each only while it is trending. Also called "trend bucket" by the owner.
+A long-only strategy that holds a basket of coins, each only while its trend models are long. Also called "trend bucket" by the owner.
 _Avoid_: Trend-strength buckets
+
+**Trend model**:
+One breakout rule with one lookback, applied to one instrument. It is either long or flat, and a trend basket combines several per instrument.
+_Avoid_: Signal, indicator
 
 **Target portfolio**:
 The weights, as fractions of equity, that a strategy wants to hold. Whatever is not listed is held as cash.
@@ -29,6 +37,10 @@ _Avoid_: Bar, current candle
 **Cycle**:
 One decision, for one closed candle, together with the orders planned from it. A flatten is also a cycle.
 _Avoid_: Run, rebalance job
+
+**Frozen instrument**:
+An instrument whose newest closed candle is missing. Its position is kept and it gets no orders, while the others are decided as usual.
+_Avoid_: Paused, skipped
 
 ### Trading
 
@@ -52,6 +64,10 @@ _Avoid_: Exit, sell
 An order whose final outcome on the exchange is not known yet.
 _Avoid_: Pending order, failed order
 
+**Dust**:
+A position with a zero target that is too small for the exchange to accept a sell order.
+_Avoid_: Leftover, residue
+
 ### Protecting
 
 **Risk layer**:
@@ -62,8 +78,12 @@ _Avoid_: Risk manager, validator
 The largest fall in equity allowed since the start of the UTC day. Once hit, opening orders stay blocked until the next UTC day.
 _Avoid_: Stop loss
 
+**Drawdown limit**:
+The largest fall from peak equity allowed before the kill switch engages.
+_Avoid_: Daily loss limit, stop loss
+
 **Kill switch**:
-An owner-controlled state that cancels and blocks opening orders. Positions and protective stops stay in place.
+A state that cancels and blocks opening orders. The owner or the drawdown limit engages it, and only the owner releases it. Positions and protective stops stay in place.
 _Avoid_: Emergency stop, pause
 
 **Flatten**:
