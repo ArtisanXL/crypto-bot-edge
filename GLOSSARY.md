@@ -139,6 +139,10 @@ _Avoid_: Baseline, which is a different strategy to compare with
 A different strategy that a backtest runs next to the primary variant, to show whether the primary's rules add anything. It has no daily loss limit and does not count as a variant tried.
 _Avoid_: Variant, benchmark
 
+**Random timing**:
+A comparison of the primary variant with versions of itself whose long models are shifted in time, all coins by the same number of days. It shows whether the timing adds anything beyond the exposure.
+_Avoid_: Significance test
+
 **Paper**:
 Trading in real time with simulated funds in our own simulator, including fees and slippage.
 _Avoid_: Demo, testnet

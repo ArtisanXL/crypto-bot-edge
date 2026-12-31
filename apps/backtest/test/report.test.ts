@@ -165,6 +165,38 @@ describe("the baselines", () => {
 	});
 });
 
+describe("the comparison with random timing", () => {
+	const { registration } = input;
+	const fewDraws = {
+		...input,
+		registration: { ...registration, randomTiming: { ...registration.randomTiming, draws: 100 } },
+	};
+
+	it("is about the judged run, and states its gap to the engine", async () => {
+		const { randomTiming, runs } = await createReport(fewDraws);
+		const judged = runs.find((run) => run.costPerSide === 0.002 && run.delayDays === 0);
+		expect(randomTiming?.draws).toBe(100);
+		expect(randomTiming?.beaten).toBeGreaterThanOrEqual(0);
+		expect(randomTiming?.beaten).toBeLessThanOrEqual(100);
+		expect(randomTiming?.engineSharpe).toBe(judged?.result.sharpe);
+		expect(randomTiming?.sharpeGap).toBeCloseTo(
+			(randomTiming?.simplifiedSharpe ?? 0) - (judged?.result.sharpe ?? 0),
+			12,
+		);
+		expect(randomTiming?.note).toContain("correlated");
+		expect(randomTiming?.note).not.toContain("5%");
+	});
+
+	it("does not change the runs", async () => {
+		const { runs } = await createReport(fewDraws);
+		expect(runs).toEqual((await fullReport).runs);
+	});
+
+	it("is left out when the period has fewer possible shifts than registered draws", async () => {
+		expect((await fullReport).randomTiming).toBeNull();
+	});
+});
+
 describe("two reports on the same input", () => {
 	const short = { ...input, to: input.from + 40 * DAY_MS };
 

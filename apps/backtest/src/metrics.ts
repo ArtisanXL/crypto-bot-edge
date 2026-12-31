@@ -99,6 +99,18 @@ function ratio(numerator: number, denominator: number): number | null {
 	return denominator > 0 ? numerator / denominator : null;
 }
 
+/**
+ * Mean over sample standard deviation of daily returns, times `sqrt(365)`. Null when the returns do
+ * not vary, or when there are fewer than two.
+ */
+export function sharpeRatio(returns: ReadonlyArray<number>): number | null {
+	const mean = average(returns);
+	const deviation = Math.sqrt(
+		sum(returns.map((value) => (value - mean) ** 2)) / (returns.length - 1),
+	);
+	return ratio(mean * Math.sqrt(DAYS_PER_YEAR), deviation);
+}
+
 function measureDrawdowns(initialEquity: number, days: ReadonlyArray<DailyRecord>) {
 	let peak = initialEquity;
 	let maxDrawdown = 0;
@@ -134,12 +146,8 @@ export function measure(history: AccountHistory, span: Span = {}): PeriodMetrics
 	const returns = equities
 		.slice(1)
 		.map((equity, index) => equity / (equities[index] ?? Number.NaN) - 1);
-	const mean = average(returns);
-	const deviation = Math.sqrt(
-		sum(returns.map((value) => (value - mean) ** 2)) / (returns.length - 1),
-	);
 	const downside = Math.sqrt(average(returns.map((value) => Math.min(value, 0) ** 2)));
-	const annualMean = mean * Math.sqrt(DAYS_PER_YEAR);
+	const annualMean = average(returns) * Math.sqrt(DAYS_PER_YEAR);
 
 	const growth = last.closeEquity / initialEquity;
 	const cagr = growth ** (DAYS_PER_YEAR / days.length) - 1;
@@ -155,7 +163,7 @@ export function measure(history: AccountHistory, span: Span = {}): PeriodMetrics
 		lastDay: utcDay(last.day),
 		netReturn: growth - 1,
 		cagr,
-		sharpe: ratio(annualMean, deviation),
+		sharpe: sharpeRatio(returns),
 		sortino: ratio(annualMean, downside),
 		calmar: ratio(cagr, drawdowns.maxDrawdown),
 		...drawdowns,
