@@ -13,6 +13,7 @@ import type {
 	ExecutedCounts,
 	LastPrices,
 	OrderRecord,
+	StrategyStateRecord,
 } from "./store.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
@@ -56,28 +57,34 @@ interface AccountView {
 }
 
 /** Deterministic, 32 lowercase hexadecimal characters. */
-export async function createClientOrderId(parts: ReadonlyArray<string>): Promise<string> {
-	const bytes = new TextEncoder().encode(JSON.stringify(parts));
+async function hashJson(value: JsonValue): Promise<string> {
+	const bytes = new TextEncoder().encode(JSON.stringify(value));
 	const digest = await crypto.subtle.digest("SHA-256", bytes);
 	return [...new Uint8Array(digest).slice(0, 16)]
 		.map((byte) => byte.toString(16).padStart(2, "0"))
 		.join("");
 }
 
-function assertCompleteCandles(
+/** Deterministic, 32 lowercase hexadecimal characters. */
+export async function createClientOrderId(parts: ReadonlyArray<string>): Promise<string> {
+	return hashJson([...parts]);
+}
+
+/** Gaps are allowed, because an exchange may have no candle for a time without trades. */
+function assertValidCandles(
 	instrumentId: string,
 	candles: ReadonlyArray<Candle>,
-	count: number,
-	lastOpenTime: number,
+	maxCount: number,
 	lengthMs: number,
 ): void {
-	const isComplete =
-		candles.length === count &&
+	const isValid =
+		candles.length <= maxCount &&
 		candles.every(
-			(candle, index) => candle.openTime === lastOpenTime - (count - 1 - index) * lengthMs,
+			({ openTime }, index) =>
+				openTime % lengthMs === 0 && openTime > (candles[index - 1]?.openTime ?? -Infinity),
 		);
-	if (!isComplete) {
-		throw new Error(`Incomplete candles for ${instrumentId}`);
+	if (!isValid) {
+		throw new Error(`Invalid candles for ${instrumentId}`);
 	}
 }
 
@@ -248,19 +255,31 @@ export class AccountEngine {
 		const { config, strategy, marketData, store, clock } = this.#deps;
 		const createdAt = clock.now();
 		const candleOpenTime = lastClosedOpenTime(createdAt, strategy.interval);
-		const id = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
-		if (store.hasCycle(id)) {
+		if (candleOpenTime <= (store.getLastDecidedCandle() ?? -Infinity)) {
 			return;
 		}
 		const { universe } = strategy;
 		const lengthMs = intervalMs(strategy.interval);
+		const binding = {
+			strategyId: strategy.id,
+			version: strategy.version,
+			parameterHash: await hashJson([strategy.interval, strategy.parameters]),
+		};
+		const previous = this.#loadStrategyState(binding);
+		const lastCandleTimes = new Map(Object.entries(previous?.lastCandleTimes ?? {}));
+		const candleCount = (instrumentId: string) => {
+			const lastCandleTime = lastCandleTimes.get(instrumentId);
+			return lastCandleTime === undefined
+				? strategy.history.withoutState
+				: strategy.history.withState + (candleOpenTime - lastCandleTime) / lengthMs - 1;
+		};
 		const allCandles = await Promise.all(
 			universe.map(async (instrumentId) => {
 				const series = await marketData.getCandles({
 					instrumentId,
 					interval: strategy.interval,
 					lastOpenTime: candleOpenTime,
-					count: strategy.lookback,
+					count: candleCount(instrumentId),
 				});
 				return [instrumentId, series] as const;
 			}),
@@ -278,13 +297,13 @@ export class AccountEngine {
 			return;
 		}
 		for (const [instrumentId, series] of candles) {
-			assertCompleteCandles(instrumentId, series, strategy.lookback, candleOpenTime, lengthMs);
+			assertValidCandles(instrumentId, series, candleCount(instrumentId), lengthMs);
 		}
 		const decision = strategy.decide({
 			candleOpenTime,
 			universe,
 			candles,
-			state: store.getStrategyState(),
+			state: previous?.state ?? null,
 		});
 		const targets = new Map([...decision.targets].filter(([id]) => !frozen.has(id)));
 		assertValidTargets(strategy, targets);
@@ -294,7 +313,7 @@ export class AccountEngine {
 		}
 		await this.#planCycle(
 			{
-				id,
+				id: `${strategy.id}@${strategy.version}:${candleOpenTime}`,
 				kind: "rebalance",
 				candleOpenTime,
 				targets: Object.fromEntries(targets),
@@ -306,15 +325,36 @@ export class AccountEngine {
 				frozen,
 				longModelCounts,
 			},
-			decision.state,
+			{
+				...binding,
+				lastCandleTimes: Object.fromEntries(
+					universe.flatMap((id) => {
+						const time = candles.has(id) ? candleOpenTime : lastCandleTimes.get(id);
+						return time === undefined ? [] : [[id, time]];
+					}),
+				),
+				state: decision.state,
+			},
 		);
 		await this.#executePlannedOrders();
+	}
+
+	/** Null when there is no state, or when another strategy, version or configuration wrote it. */
+	#loadStrategyState(
+		binding: Pick<StrategyStateRecord, "strategyId" | "version" | "parameterHash">,
+	): StrategyStateRecord | null {
+		const record = this.#deps.store.getStrategyState();
+		const isUsable =
+			record?.strategyId === binding.strategyId &&
+			record.version === binding.version &&
+			record.parameterHash === binding.parameterHash;
+		return isUsable ? record : null;
 	}
 
 	async #planCycle(
 		cycleToPlan: Omit<CycleRecord, "dust">,
 		planning: CyclePlanning,
-		strategyState: JsonValue | undefined,
+		strategyState: StrategyStateRecord | undefined,
 	): Promise<void> {
 		const { config, store, clock } = this.#deps;
 		const { longModelCounts, ...limits } = planning;

@@ -96,7 +96,6 @@ export class RecordedMarketData implements MarketData {
 		return instrumentIds.map((id) => this.#get(id).instrument);
 	}
 
-	/** Returns only the candles that were recorded, so the result can be shorter than requested. */
 	async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		const { instrumentId, interval, lastOpenTime, count } = request;
 		if (interval !== "1d") {
@@ -105,10 +104,9 @@ export class RecordedMarketData implements MarketData {
 		if (lastOpenTime > lastClosedOpenTime(this.#clock.now(), interval)) {
 			throw new Error("Requested a candle that is not closed yet");
 		}
-		const { candles } = this.#get(instrumentId);
-		return Array.from({ length: count }, (_, index) =>
-			candles.get(lastOpenTime - (count - 1 - index) * DAY_MS),
-		).flatMap((candle) => candle ?? []);
+		return [...this.#get(instrumentId).candles.values()]
+			.filter(({ openTime }) => openTime <= lastOpenTime)
+			.slice(-count);
 	}
 
 	async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {

@@ -82,13 +82,28 @@ export type LastPrices = Record<string, LastPrice>;
  */
 export type ExecutedCounts = Record<string, number | null>;
 
+/** Strategy state, bound to the strategy that wrote it. */
+export interface StrategyStateRecord {
+	strategyId: string;
+	version: string;
+	/** Hash of the candle interval and the strategy's parameters. */
+	parameterHash: string;
+	/**
+	 * Open time (UTC epoch ms) of the newest candle that the state includes, by instrument id.
+	 * It stays behind while an instrument is frozen.
+	 */
+	lastCandleTimes: Record<string, number>;
+	/** Value returned by the strategy. */
+	state: JsonValue;
+}
+
 /** Everything that one cycle changes, saved as a unit. */
 export interface CycleSave {
 	cycle: CycleRecord;
 	/** New orders, and existing orders that the cycle changes. */
 	orders: ReadonlyArray<OrderRecord>;
 	/** Leave undefined to keep the stored state. */
-	strategyState?: JsonValue | undefined;
+	strategyState?: StrategyStateRecord | undefined;
 	/** Replaces all executed counts. Leave undefined to keep them. */
 	executedCounts?: ExecutedCounts | undefined;
 }
@@ -108,9 +123,11 @@ export interface AccountStore {
 	getLastPrices(): LastPrices;
 	/** Replaces all last prices. */
 	setLastPrices(prices: LastPrices): void;
-	getStrategyState(): JsonValue;
+	/** Null without a saved one. State saved before it was bound to a strategy is ignored. */
+	getStrategyState(): StrategyStateRecord | null;
 	getExecutedCounts(): ExecutedCounts;
-	hasCycle(id: string): boolean;
+	/** Candle open time of the newest cycle that decided one, UTC epoch ms. */
+	getLastDecidedCandle(): number | null;
 	getLatestCycle(): CycleRecord | null;
 	/** Saves everything or, when it throws, nothing. Throws when the cycle already exists. */
 	saveCycle(save: CycleSave): void;
@@ -137,7 +154,7 @@ export class MemoryAccountStore implements AccountStore {
 	#riskDay: RiskDay | null = null;
 	#drawdown: DrawdownState | null = null;
 	#lastPrices: LastPrices = {};
-	#strategyState: JsonValue = null;
+	#strategyState: StrategyStateRecord | null = null;
 	#executedCounts: ExecutedCounts = {};
 
 	getKillSwitch(): KillSwitchState {
@@ -172,7 +189,7 @@ export class MemoryAccountStore implements AccountStore {
 		this.#lastPrices = structuredClone(prices);
 	}
 
-	getStrategyState(): JsonValue {
+	getStrategyState(): StrategyStateRecord | null {
 		return structuredClone(this.#strategyState);
 	}
 
@@ -180,8 +197,11 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone(this.#executedCounts);
 	}
 
-	hasCycle(id: string): boolean {
-		return this.cycles.has(id);
+	getLastDecidedCandle(): number | null {
+		return (
+			[...this.cycles.values()].findLast(({ candleOpenTime }) => candleOpenTime !== null)
+				?.candleOpenTime ?? null
+		);
 	}
 
 	getLatestCycle(): CycleRecord | null {

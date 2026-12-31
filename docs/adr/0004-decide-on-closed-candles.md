@@ -7,3 +7,11 @@ A decision waits for missing candles until 35 minutes after the candle closes, w
 ## Consequences
 
 The bot does not react to prices between candles, apart from a periodic equity check for the daily loss limit and the drawdown limit. Protection between checks must come from protective stops on the exchange. Tick-driven strategies need a new decision to add streaming data.
+
+## Amendment: changed strategies and stored state
+
+A candle is decided once per trading account, whatever strategy version or configuration decided it. A change takes effect at the next candle, so a deploy never trades the same candle twice.
+
+Stored strategy state is bound to the strategy id, version, candle interval and parameters that wrote it. After a change of any of them the strategy starts without state and rebuilds it from a long candle history. With usable state it gets a short history, extended for each instrument by the candles that its state has missed. State from another writer is ignored and never migrated.
+
+Executed counts are not part of the strategy state. They describe what the account last traded to, so they survive a change.
