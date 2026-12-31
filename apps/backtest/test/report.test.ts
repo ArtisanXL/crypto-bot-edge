@@ -197,6 +197,43 @@ describe("the comparison with random timing", () => {
 	});
 });
 
+describe("the luck in the result", () => {
+	let report: Report;
+	let judged: RunReport | undefined;
+	beforeAll(async () => {
+		report = await fullReport;
+		judged = report.runs.find((run) => run.costPerSide === 0.002 && run.delayDays === 0);
+	});
+
+	it("is shown as intervals of the judged Sharpe ratio and its lead on the volatility basket", () => {
+		const { bootstrap, baselines } = report;
+		const other = baselines.find(({ baseline }) => baseline === "volatility-basket");
+		expect(bootstrap).toMatchObject({ draws: 1000, blockDays: 20, confidence: 0.95 });
+		expect(bootstrap.sharpe?.measured).toBe(judged?.result.sharpe);
+		expect(bootstrap.sharpeDifference?.measured).toBe(
+			(judged?.result.sharpe ?? 0) - (other?.result.sharpe ?? 0),
+		);
+		for (const interval of [bootstrap.sharpe, bootstrap.sharpeDifference]) {
+			expect(interval?.low).toBeLessThan(interval?.high ?? Number.NaN);
+		}
+	});
+
+	it("is shown as the Deflated Sharpe Ratio for 3, 10, 50 and 100 trials", () => {
+		const { deflatedSharpe, informationalRuns } = report;
+		expect(deflatedSharpe?.trials.map(({ count }) => count)).toEqual([3, 10, 50, 100]);
+		expect(deflatedSharpe?.dayCount).toBe(365);
+		expect((deflatedSharpe?.dailySharpe ?? 0) * Math.sqrt(365)).toBeCloseTo(
+			judged?.result.sharpe ?? Number.NaN,
+			12,
+		);
+		const [a = 0, b = 0, c = 0] = [judged, ...informationalRuns.slice(0, 2)].map(
+			(run) => run?.result.sharpe ?? Number.NaN,
+		);
+		const variance = ((a - b) ** 2 + (a - c) ** 2 + (b - c) ** 2) / 6;
+		expect(deflatedSharpe?.observedVariance).toBeCloseTo(variance / 365, 12);
+	});
+});
+
 describe("two reports on the same input", () => {
 	const short = { ...input, to: input.from + 40 * DAY_MS };
 

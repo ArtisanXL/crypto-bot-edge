@@ -4,18 +4,22 @@ import type { BacktestResult, Simulation } from "./backtest.ts";
 import { simulate } from "./backtest.ts";
 import type { Baseline } from "./baselines.ts";
 import { createBaselines } from "./baselines.ts";
+import type { BootstrapIntervals } from "./bootstrap.ts";
+import { bootstrapSharpe } from "./bootstrap.ts";
 import type { Dataset } from "./dataset.ts";
+import type { DeflatedSharpe } from "./deflated-sharpe.ts";
+import { deflateSharpe } from "./deflated-sharpe.ts";
 import type { PeriodMetrics } from "./metrics.ts";
-import { measure } from "./metrics.ts";
+import { dailyReturns, measure } from "./metrics.ts";
 import type { RandomTiming } from "./random-timing.ts";
 import { compareWithRandomTiming } from "./random-timing.ts";
 import type { Registration } from "./registration.ts";
 import { createTimingDays, recordDecisions } from "./timing-days.ts";
 import type { Variant, VariantSettings } from "./variants.ts";
 import {
-	countStrategyRules,
 	createInformationalVariants,
 	createPrimaryVariant,
+	selectStrategyRules,
 } from "./variants.ts";
 
 export interface ReportInput {
@@ -86,6 +90,16 @@ export interface Report {
 	 * shifts than registered draws.
 	 */
 	randomTiming: RandomTiming | null;
+	/**
+	 * Intervals for the Sharpe ratio of the judged run, and for its difference to the
+	 * volatility-sized basket. For information only.
+	 */
+	bootstrap: BootstrapIntervals;
+	/**
+	 * Of the judged run, for each registered number of trials. Null when it has no Sharpe ratio. For
+	 * information only.
+	 */
+	deflatedSharpe: DeflatedSharpe | null;
 }
 
 /** The account of the registered trend basket. The drawdown limit is off in every backtest. */
@@ -138,7 +152,7 @@ async function runVariant(
 async function runJudged(
 	input: ReportInput,
 	primary: Variant,
-): Promise<{ report: RunReport; randomTiming: RandomTiming | null }> {
+): Promise<{ report: RunReport; returns: Array<number>; randomTiming: RandomTiming | null }> {
 	const { dataset, registration } = input;
 	const { strategy, decisions } = recordDecisions(primary.strategy, primary.lookbacks.length);
 	const { report, history } = await runVariant(
@@ -152,35 +166,39 @@ async function runJudged(
 		registration.seed.value,
 		report.result.sharpe,
 	);
-	return { report, randomTiming };
+	return { report, returns: dailyReturns(history), randomTiming };
 }
 
-async function runBaselines(input: ReportInput): Promise<Array<BaselineReport>> {
+async function runBaselines(
+	input: ReportInput,
+): Promise<Array<{ report: BaselineReport; returns: Array<number> }>> {
 	const { dataset, registration, from } = input;
 	const costPerSide = registration.costPerSide.deciding;
 	const orderMinimum = registration.orderMinimum.value;
 	const primaryConfig = createTrendBasketConfig(registration, costPerSide);
-	const reports: Array<BaselineReport> = [];
+	const runs: Array<{ report: BaselineReport; returns: Array<number> }> = [];
 	for (const { strategy, config, ...baseline } of createBaselines(dataset, primaryConfig, from)) {
 		const settings = { costPerSide, delayDays: 0, config };
-		const { outcome } = await runStrategy(input, strategy, orderMinimum, settings);
+		const { outcome, history } = await runStrategy(input, strategy, orderMinimum, settings);
 		const { strategy: _, ...account } = config;
-		reports.push({ ...baseline, orderMinimum, ...outcome, config: account });
+		const report = { ...baseline, orderMinimum, ...outcome, config: account };
+		runs.push({ report, returns: dailyReturns(history) });
 	}
-	return reports;
+	return runs;
 }
 
 /**
  * Runs the primary variant at every registered cost, and once more at the deciding cost with all
  * targets one day late. Compares the run at the deciding cost with random timing. Then runs each
- * informational variant and each baseline at the deciding cost.
+ * informational variant and each baseline at the deciding cost, and states how much luck could
+ * explain the judged run.
  * The same input always gives the same report.
  */
 export async function createReport(input: ReportInput): Promise<Report> {
 	const { dataset, registration, from, to } = input;
 	const { deciding, informational } = registration.costPerSide;
 	const primary = createPrimaryVariant(registration);
-	const { report: judged, randomTiming } = await runJudged(input, primary);
+	const { report: judged, returns, randomTiming } = await runJudged(input, primary);
 	const undelayed = [judged];
 	for (const costPerSide of informational) {
 		undelayed.push((await runVariant(input, primary, { costPerSide, delayDays: 0 })).report);
@@ -192,6 +210,12 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		const { report } = await runVariant(input, variant, { costPerSide: deciding, delayDays: 0 });
 		informationalRuns.push(report);
 	}
+	const strategyRules = selectStrategyRules([judged, ...informationalRuns]);
+	const baselines = await runBaselines(input);
+	const volatilityBasket = baselines.find(({ report }) => report.baseline === "volatility-basket");
+	if (!volatilityBasket) {
+		throw new Error("The report needs the volatility-sized basket");
+	}
 	return {
 		data: { kind: dataset.kind, source: dataset.source, sha256: input.datasetSha256 },
 		codeVersion: input.codeVersion,
@@ -202,11 +226,22 @@ export async function createReport(input: ReportInput): Promise<Report> {
 		},
 		seed: registration.seed.value,
 		orderMinimum: registration.orderMinimum.value,
-		variantsTried: countStrategyRules([...runs, ...informationalRuns]),
+		variantsTried: strategyRules.length,
 		drawdownLimitEnforced: false,
 		runs,
 		informationalRuns,
-		baselines: await runBaselines(input),
+		baselines: baselines.map(({ report }) => report),
 		randomTiming,
+		bootstrap: bootstrapSharpe(
+			returns,
+			volatilityBasket.returns,
+			registration.bootstrap,
+			registration.seed.value,
+		),
+		deflatedSharpe: deflateSharpe(
+			returns,
+			strategyRules.map(({ result }) => result.sharpe),
+			registration.deflatedSharpe,
+		),
 	};
 }
