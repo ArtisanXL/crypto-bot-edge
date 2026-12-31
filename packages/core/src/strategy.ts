@@ -1,5 +1,6 @@
 import type { Candle } from "./market.ts";
 import type { CandleInterval } from "./time.ts";
+import type { UniverseDeclaration } from "./universe.ts";
 
 export type JsonValue =
 	| string
@@ -12,7 +13,10 @@ export type JsonValue =
 export interface StrategyInput {
 	/** Open time (UTC epoch ms) of the newest closed candle, the one being decided on. */
 	candleOpenTime: number;
-	/** Ids of all instruments that the strategy may hold, frozen ones included. */
+	/**
+	 * Ids of all instruments that the strategy may hold now, frozen ones included and delisted ones
+	 * left out. State of any other instrument must be dropped.
+	 */
 	universe: ReadonlyArray<string>;
 	/**
 	 * Closed candles by instrument id, oldest first. An instrument that the state covers has
@@ -58,15 +62,19 @@ export interface Strategy {
 	/** Everything configurable that can change a decision, apart from interval and universe. */
 	readonly parameters: JsonValue;
 	readonly interval: CandleInterval;
-	readonly universe: ReadonlyArray<string>;
+	readonly universe: UniverseDeclaration;
 	readonly history: CandleHistory;
 	decide(input: StrategyInput): StrategyDecision;
 }
 
 /** Throws when a decision contains an instrument or weight that must not be traded. */
-export function assertValidTargets(strategy: Strategy, targets: ReadonlyMap<string, number>): void {
+export function assertValidTargets(
+	strategy: Strategy,
+	universe: ReadonlyArray<string>,
+	targets: ReadonlyMap<string, number>,
+): void {
 	for (const [instrumentId, weight] of targets) {
-		if (!strategy.universe.includes(instrumentId)) {
+		if (!universe.includes(instrumentId)) {
 			throw new Error(`Strategy ${strategy.id} targeted ${instrumentId}, outside its universe`);
 		}
 		if (!Number.isFinite(weight)) {
@@ -78,11 +86,12 @@ export function assertValidTargets(strategy: Strategy, targets: ReadonlyMap<stri
 /** Throws when a count cannot be stored, or when an instrument has a target but no count. */
 export function assertValidLongModelCounts(
 	strategy: Strategy,
+	universe: ReadonlyArray<string>,
 	counts: ReadonlyMap<string, number>,
 	targets: ReadonlyMap<string, number>,
 ): void {
 	for (const [instrumentId, count] of counts) {
-		if (!strategy.universe.includes(instrumentId) || !Number.isSafeInteger(count) || count < 0) {
+		if (!universe.includes(instrumentId) || !Number.isSafeInteger(count) || count < 0) {
 			throw new Error(
 				`Strategy ${strategy.id} returned an invalid long-model count for ${instrumentId}`,
 			);

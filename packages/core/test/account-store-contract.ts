@@ -8,6 +8,7 @@ import type {
 	JsonValue,
 	OrderRecord,
 	StrategyStateRecord,
+	UniverseRecord,
 } from "../src/index.ts";
 
 export interface AccountStoreHarness {
@@ -18,6 +19,12 @@ export interface AccountStoreHarness {
 }
 
 const CREATED_AT = Date.UTC(2026, 0, 2, 0, 5);
+
+const UNIVERSE: UniverseRecord = {
+	monthStart: Date.UTC(2026, 0, 1),
+	instrumentIds: ["BTC-USDT"],
+	candidateCount: 40,
+};
 
 function createCycle(id: string): CycleRecord {
 	return {
@@ -70,6 +77,8 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getLastPrices()).toEqual({});
 				expect(store.getStrategyState()).toBeNull();
 				expect(store.getExecutedCounts()).toEqual({});
+				expect(store.getUniverse()).toBeNull();
+				expect(store.getDelisted()).toEqual([]);
 				expect(store.getLastDecisionTime()).toBeNull();
 				expect(store.getLatestCycle()).toBeNull();
 				expect(store.getOrdersByStatus(["planned"])).toEqual([]);
@@ -262,6 +271,23 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			});
 		});
 
+		it("keeps the universe with its cycle, and delisted instruments until they are replaced", async () => {
+			const { access } = await open();
+			await access((store) => {
+				store.saveCycle({ cycle: createCycle("first"), orders: [], universe: UNIVERSE });
+				store.saveCycle({ cycle: createCycle("second"), orders: [] });
+				store.setDelisted(["ETH-USDT"]);
+			});
+			await access((store) => {
+				expect(store.getUniverse()).toEqual(UNIVERSE);
+				expect(store.getDelisted()).toEqual(["ETH-USDT"]);
+				store.setDelisted(["ETH-USDT", "SOL-USDT"]);
+			});
+			await access((store) => {
+				expect(store.getDelisted()).toEqual(["ETH-USDT", "SOL-USDT"]);
+			});
+		});
+
 		it("updates orders in place and lists them by age and status", async () => {
 			const { access } = await open();
 			const filled = createOrder("a", { status: "filled", filledQuantity: "0.015", fee: "1.5" });
@@ -300,6 +326,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 					orders: [order],
 					strategyState: createState("kept"),
 					executedCounts: { A: 1 },
+					universe: UNIVERSE,
 				});
 			});
 			await access((store) => {
@@ -307,6 +334,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 					cycle: { ...createCycle(id), targets: {} },
 					orders: [createOrder("a", { status: "expired" }), createOrder("b")],
 					executedCounts: { A: 2 },
+					universe: { ...UNIVERSE, instrumentIds: ["ETH-USDT"] },
 				};
 				expect(() => {
 					store.saveCycle(Object.assign(save, { strategyState }));
@@ -317,6 +345,7 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 				expect(store.getRecentOrders(10)).toEqual([order]);
 				expect(store.getStrategyState()).toEqual(createState("kept"));
 				expect(store.getExecutedCounts()).toEqual({ A: 1 });
+				expect(store.getUniverse()).toEqual(UNIVERSE);
 			});
 		});
 

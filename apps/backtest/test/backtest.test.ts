@@ -37,7 +37,7 @@ const followsYesterday: Strategy = {
 	id: "follows-yesterday",
 	version: "1",
 	interval: "1d",
-	universe: ["BTC-USDT", "ETH-USDT", "SOL-USDT"],
+	universe: { kind: "fixed", instrumentIds: ["BTC-USDT", "ETH-USDT", "SOL-USDT"] },
 	parameters: null,
 	history: { withState: 1, withoutState: 1 },
 	decide: ({ universe, candles }) => ({
@@ -131,7 +131,7 @@ async function recordInputs(missing: ReadonlyArray<number>) {
 	const inputs: Array<unknown> = [];
 	const { orders } = await simulate(haltedOptions(20, missing), {
 		...followsYesterday,
-		universe: ["GONE-USDT", "KEPT-USDT"],
+		universe: { kind: "fixed", instrumentIds: ["GONE-USDT", "KEPT-USDT"] },
 		decide: (input) => {
 			inputs.push(structuredClone(input));
 			return { targets: new Map([["GONE-USDT", 0.2]]), state: null };
@@ -172,7 +172,7 @@ describe("a coin that stops trading", () => {
 			id: "exits",
 			version: "1",
 			interval: "1d",
-			universe: ["GONE-USDT", "KEPT-USDT"],
+			universe: { kind: "fixed", instrumentIds: ["GONE-USDT", "KEPT-USDT"] },
 			parameters: null,
 			history: { withState: 1, withoutState: 1 },
 			decide: ({ candleOpenTime }) => {
@@ -212,6 +212,110 @@ describe("a coin that stops trading", () => {
 	});
 });
 
+/** GONE-USDT and KEPT-USDT trade from the start, and NEXT-USDT from 2025-01-20 on. */
+function monthlyOptions(missing: ReadonlyArray<number>) {
+	const base = haltedOptions(29, missing);
+	const [, kept] = base.dataset.instruments;
+	if (!kept) {
+		throw new Error("Missing instrument");
+	}
+	const shift = 17 * DAY_MS;
+	const instruments = base.dataset.instruments.map((item) => ({
+		...item,
+		listedAt: item.listedAt + shift,
+		candles: item.candles.map(([time, ...rest]) => [time + shift, ...rest]),
+		fillVolumes: item.fillVolumes.map(([time, ...rest]) => [time + shift, ...rest]),
+	}));
+	const listedAt = Date.UTC(2025, 0, 20);
+	const next = {
+		...kept,
+		id: "NEXT-USDT",
+		listedAt,
+		candles: kept.candles
+			.map(([time, ...rest]) => [time + shift, ...rest.with(-1, 9000)])
+			.filter(([time = 0]) => time >= listedAt),
+		fillVolumes: kept.fillVolumes
+			.map(([time, ...rest]) => [time + shift, ...rest] as const)
+			.filter(([time]) => time >= listedAt),
+	};
+	return {
+		...base,
+		dataset: datasetSchema.parse({ ...base.dataset, instruments: [...instruments, next] }),
+		from: Date.UTC(2025, 1, 1),
+		to: Date.UTC(2025, 1, 15),
+	};
+}
+
+describe("a monthly universe in a backtest", () => {
+	/** Selects the two coins with the highest volume, whatever their age. */
+	const holdsSelection: Strategy = {
+		...followsYesterday,
+		universe: {
+			kind: "monthly",
+			rule: {
+				size: 2,
+				quoteAsset: "USDT",
+				minListedDays: 0,
+				volumeDays: 3,
+				medianVolumeAbove: 1,
+				exclusions: { reviewedOn: "2025-01-01", assets: new Map() },
+			},
+		},
+		decide: ({ universe }) => ({ targets: new Map(universe.map((id) => [id, 0.2])), state: null }),
+	};
+
+	it("holds the coins that had the highest volume before the month", async () => {
+		const { cycles } = await simulate(monthlyOptions([]), holdsSelection);
+		expect(cycles).toHaveLength(14);
+		expect(Object.keys(cycles[0]?.targets ?? {})).toEqual(["NEXT-USDT", "GONE-USDT"]);
+	});
+
+	it("leaves the slot of a settled coin empty and keeps trading the other", async () => {
+		const options = monthlyOptions(daysFrom(16, 14));
+		const { cycles, settlements } = await simulate(options, holdsSelection);
+		expect(settlements.map(({ instrumentId }) => instrumentId)).toEqual(["GONE-USDT"]);
+		expect(cycles).toHaveLength(14);
+		expect(Object.keys(cycles.at(-1)?.targets ?? {})).toEqual(["NEXT-USDT"]);
+	});
+});
+
+describe("a fixed universe in a backtest", () => {
+	it("is still decided after most of its coins are delisted, held or not", async () => {
+		const base = haltedOptions(25, daysFrom(5, 25));
+		const [gone, kept] = base.dataset.instruments;
+		const ids = ["GONE-USDT", "FLAT-USDT", "LATE-USDT"];
+		const listedAt = Date.UTC(2025, 0, 16);
+		const late = {
+			...kept,
+			id: "LATE-USDT",
+			listedAt,
+			candles: kept?.candles.filter(([time]) => time >= listedAt),
+			fillVolumes: kept?.fillVolumes.filter(([time]) => time >= listedAt),
+		};
+		const dataset = datasetSchema.parse({
+			...base.dataset,
+			instruments: [gone, kept, { ...gone, id: "FLAT-USDT" }, late],
+		});
+		const { cycles, settlements } = await simulate(
+			{ ...base, dataset },
+			{
+				...followsYesterday,
+				universe: { kind: "fixed", instrumentIds: ids },
+				decide: () => ({
+					targets: new Map([
+						["GONE-USDT", 0.2],
+						["LATE-USDT", 0.2],
+					]),
+					state: null,
+				}),
+			},
+		);
+		expect(settlements).toHaveLength(1);
+		expect(cycles.at(-1)?.createdAt).toBe(base.to - DAY_MS + 35 * 60_000);
+		expect(cycles.at(-1)?.targets).toEqual({ "LATE-USDT": 0.2 });
+	});
+});
+
 describe("the drawdown limit in a backtest", () => {
 	const crashDay = Date.UTC(2025, 0, 6);
 
@@ -247,7 +351,7 @@ describe("the drawdown limit in a backtest", () => {
 	it("does not stop orders after the breach", async () => {
 		const buysLate: Strategy = {
 			...followsYesterday,
-			universe: ["GONE-USDT", "KEPT-USDT"],
+			universe: { kind: "fixed", instrumentIds: ["GONE-USDT", "KEPT-USDT"] },
 			decide: ({ candleOpenTime }) => ({
 				targets: new Map([
 					["GONE-USDT", 0.45],

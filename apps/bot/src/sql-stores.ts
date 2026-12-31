@@ -11,6 +11,7 @@ import type {
 	OrderStatus,
 	RiskDay,
 	StrategyStateRecord,
+	UniverseRecord,
 } from "@crypto-bot-edge/core";
 import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
 
@@ -99,6 +100,18 @@ export class SqlAccountStore implements AccountStore {
 		return this.#storage.kv.get<ExecutedCounts>("executed-counts") ?? {};
 	}
 
+	getUniverse(): UniverseRecord | null {
+		return this.#storage.kv.get<UniverseRecord>("universe") ?? null;
+	}
+
+	getDelisted(): Array<string> {
+		return this.#storage.kv.get<Array<string>>("delisted-instruments") ?? [];
+	}
+
+	setDelisted(instrumentIds: ReadonlyArray<string>): void {
+		this.#storage.kv.put("delisted-instruments", [...instrumentIds]);
+	}
+
 	getLastDecisionTime(): number | null {
 		const [row] = this.#storage.sql
 			.exec<{ createdAt: number }>(
@@ -116,7 +129,7 @@ export class SqlAccountStore implements AccountStore {
 		return row ? parseBody<CycleRecord>(row) : null;
 	}
 
-	saveCycle({ cycle, orders, strategyState, executedCounts }: CycleSave): void {
+	saveCycle({ cycle, orders, strategyState, executedCounts, universe }: CycleSave): void {
 		this.#storage.transactionSync(() => {
 			this.#storage.sql.exec(
 				"INSERT INTO cycles (id, body) VALUES (?, ?)",
@@ -125,6 +138,9 @@ export class SqlAccountStore implements AccountStore {
 			);
 			for (const order of orders) {
 				this.saveOrder(order);
+			}
+			if (universe !== undefined) {
+				this.#storage.kv.put("universe", universe);
 			}
 			if (strategyState !== undefined) {
 				this.#storage.kv.put(STRATEGY_STATE_KEY, strategyState);

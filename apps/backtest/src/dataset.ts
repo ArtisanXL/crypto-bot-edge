@@ -1,3 +1,4 @@
+import type { UniverseCandidate, UniverseSource } from "@crypto-bot-edge/core";
 import { DAY_MS, Decimal } from "@crypto-bot-edge/core";
 import type { RecordedInstrument } from "@crypto-bot-edge/exchanges";
 import { z } from "zod";
@@ -67,4 +68,39 @@ export function toRecordedInstruments(
 			quoteVolume,
 		})),
 	}));
+}
+
+/** Instrument ids have the form `BASE-QUOTE`. */
+export function toUniverseCandidates(
+	instruments: Dataset["instruments"],
+): Array<UniverseCandidate> {
+	return instruments.map(({ id, listedAt, candles }) => ({
+		instrumentId: id,
+		marketType: "spot",
+		baseAsset: id.slice(0, id.lastIndexOf("-")),
+		quoteAsset: id.slice(id.lastIndexOf("-") + 1),
+		listedAt,
+		dailyQuoteVolumes: candles.map(([openTime, , , , , , quoteVolume]) => ({
+			openTime,
+			quoteVolume,
+		})),
+	}));
+}
+
+/** Lists only instruments and volumes from before the month start, so it cannot look ahead. */
+export function createUniverseSource({ instruments }: Dataset): UniverseSource {
+	const candidates = toUniverseCandidates(instruments);
+	return {
+		getCandidates: async (monthStart) => ({
+			candidates: candidates
+				.filter(({ listedAt }) => listedAt < monthStart)
+				.map((candidate) => ({
+					...candidate,
+					dailyQuoteVolumes: candidate.dailyQuoteVolumes.filter(
+						({ openTime }) => openTime < monthStart,
+					),
+				})),
+			unavailable: [],
+		}),
+	};
 }
