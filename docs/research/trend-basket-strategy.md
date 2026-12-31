@@ -75,7 +75,7 @@ This matters only if position size is ever scaled by trend strength. The basket 
 
 ## 4. Candidate specification
 
-Rules follow the paper. Deviations are **ours** and untested. The owner accepted this specification on 2026-12-31. It is not implemented yet.
+Rules follow the paper. Deviations are **ours** and untested. The owner accepted this specification on 2026-12-31. The rules are implemented in `packages/core/src/strategies/trend-basket.ts`. No trading account uses them yet.
 
 **Market.** Spot only, long only, no leverage. Idle cash stays in USDT and earns nothing.
 
