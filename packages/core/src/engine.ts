@@ -54,10 +54,20 @@ interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" |
 	 * models; a flatten always sets every count to 0.
 	 */
 	longModelCounts: ReadonlyMap<string, number> | undefined;
-	/** Every instrument that the strategy may hold after this cycle. */
-	universe: ReadonlyArray<string>;
 	/** Instruments that enter the universe in this cycle. Their executed count starts at 0. */
 	entrants: ReadonlySet<string>;
+	/** Why the candles of a frozen instrument could not be read, by instrument id. */
+	candleErrors: ReadonlyMap<string, string>;
+}
+
+/** The candles that one decision is made on. */
+interface DecisionCandles {
+	/** Only of instruments whose newest closed candle has arrived. */
+	candles: ReadonlyMap<string, ReadonlyArray<Candle>>;
+	/** Instruments of the universe without that candle. */
+	missing: ReadonlyArray<string>;
+	/** Why a request failed, by instrument id. */
+	errors: ReadonlyMap<string, string>;
 }
 
 /** The universe to decide on, and what a reselection for it changed. */
@@ -69,6 +79,8 @@ interface DecisionUniverse {
 	reselected?: UniverseRecord;
 	/** To record once the cycle is saved, or a failure also when the decision is postponed. */
 	event?: Pick<AccountEvent, "type" | "data">;
+	/** Why the reselection failed. Undefined when it succeeded or was not due. */
+	reselectionError?: string;
 }
 
 interface AccountView {
@@ -279,9 +291,10 @@ export class AccountEngine {
 				driftBand: new Decimal(0),
 				frozen: new Set(),
 				longModelCounts: new Map(),
-				universe: this.getUniverse(),
 				entrants: new Set(),
+				candleErrors: new Map(),
 			},
+			await this.#loadView(),
 			{},
 		);
 		await this.#executePlannedOrders();
@@ -324,7 +337,7 @@ export class AccountEngine {
 	}
 
 	async #decide(): Promise<void> {
-		const { config, strategy, marketData, store, clock, decisionDelayMs = 0 } = this.#deps;
+		const { config, strategy, store, clock, decisionDelayMs = 0 } = this.#deps;
 		const createdAt = clock.now();
 		const candleOpenTime = lastClosedOpenTime(createdAt - decisionDelayMs, strategy.interval);
 		const lastDecisionTime = store.getLastDecisionTime();
@@ -335,16 +348,26 @@ export class AccountEngine {
 			return;
 		}
 		const lengthMs = intervalMs(strategy.interval);
+		const closeTime = candleOpenTime + lengthMs;
+		if (createdAt < closeTime + (config.execution.earliestDecisionMs ?? 0)) {
+			return;
+		}
+		const isWaiting = createdAt < closeTime + config.execution.missingCandleGraceMs;
 		const cycleId = `${strategy.id}@${strategy.version}:${candleOpenTime}`;
 		const {
 			instrumentIds: universe,
 			entrants,
 			reselected,
 			event,
-		} = await this.#prepareUniverse(candleOpenTime + lengthMs);
+			reselectionError,
+		} = await this.#prepareUniverse(closeTime);
+		if (isWaiting && reselectionError !== undefined) {
+			this.#recordPostponed(candleOpenTime, { missing: [], reselectionError });
+			return;
+		}
 		if (!universe) {
 			this.#saveIdleCycle({ id: cycleId, candleOpenTime, createdAt });
-			this.#recordEvent(event);
+			this.#recordDecisionEvent(candleOpenTime, event);
 			return;
 		}
 		const binding: StrategyBinding = {
@@ -360,32 +383,32 @@ export class AccountEngine {
 				? strategy.history.withoutState
 				: strategy.history.withState + (candleOpenTime - lastCandleTime) / lengthMs - 1;
 		};
-		const allCandles = await Promise.all(
-			universe.map(async (instrumentId) => {
-				const series = await marketData.getCandles({
-					instrumentId,
-					interval: strategy.interval,
-					lastOpenTime: candleOpenTime,
-					count: candleCount(instrumentId),
-				});
-				return [instrumentId, series] as const;
-			}),
+		const { candles, missing, errors } = await this.#loadCandles(
+			universe,
+			candleOpenTime,
+			candleCount,
 		);
-		const candles = new Map(
-			allCandles.filter(([, series]) => series.at(-1)?.openTime === candleOpenTime),
-		);
-		const frozen = new Set(universe.filter((id) => !candles.has(id)));
-		const graceEnd = candleOpenTime + lengthMs + config.execution.missingCandleGraceMs;
-		if (frozen.size > 0 && createdAt < graceEnd) {
+		const failures = errors.size > 0 && { errors: Object.fromEntries(errors) };
+		const view = await this.#loadView(universe);
+		const late = this.#findLateData(universe, missing, view);
+		if (isWaiting && late.missing.length + late.withoutFreshQuote.length > 0) {
+			this.#recordPostponed(candleOpenTime, {
+				...late,
+				...failures,
+			});
 			return;
 		}
-		if (frozen.size > universe.length / 2) {
-			this.#record("decision-postponed", { candleOpenTime, missing: [...frozen] });
+		if (missing.length > universe.length / 2) {
+			this.#recordPostponed(candleOpenTime, {
+				missing: [...missing],
+				...failures,
+			});
 			if (!reselected) {
-				this.#recordEvent(event);
+				this.#recordDecisionEvent(candleOpenTime, event);
 			}
 			return;
 		}
+		const frozen = new Set(missing);
 		for (const [instrumentId, series] of candles) {
 			assertValidCandles(instrumentId, series, candleCount(instrumentId), lengthMs);
 		}
@@ -419,9 +442,10 @@ export class AccountEngine {
 				driftBand: config.execution.driftBand,
 				frozen,
 				longModelCounts,
-				universe,
 				entrants,
+				candleErrors: errors,
 			},
+			view,
 			{
 				universe: reselected,
 				strategyState: {
@@ -436,8 +460,61 @@ export class AccountEngine {
 				},
 			},
 		);
-		this.#recordEvent(event);
+		this.#recordDecisionEvent(candleOpenTime, event);
 		await this.#executePlannedOrders();
+	}
+
+	/** A failed request counts as a missing candle of that instrument alone. */
+	async #loadCandles(
+		universe: ReadonlyArray<string>,
+		candleOpenTime: number,
+		candleCount: (instrumentId: string) => number,
+	): Promise<DecisionCandles> {
+		const { strategy, marketData } = this.#deps;
+		const errors = new Map<string, string>();
+		const allCandles = await Promise.all(
+			universe.map(async (instrumentId): Promise<[string, ReadonlyArray<Candle>]> => {
+				try {
+					const series = await marketData.getCandles({
+						instrumentId,
+						interval: strategy.interval,
+						lastOpenTime: candleOpenTime,
+						count: candleCount(instrumentId),
+					});
+					return [instrumentId, series];
+				} catch (error) {
+					errors.set(instrumentId, String(error));
+					return [instrumentId, []];
+				}
+			}),
+		);
+		const candles = new Map(
+			allCandles.filter(([, series]) => series.at(-1)?.openTime === candleOpenTime),
+		);
+		return { candles, missing: universe.filter((id) => !candles.has(id)), errors };
+	}
+
+	/**
+	 * What a decision should wait for. An instrument that is not live is left out, because its data
+	 * will not arrive. Held instruments outside the universe need only a quote.
+	 */
+	#findLateData(
+		universe: ReadonlyArray<string>,
+		missing: ReadonlyArray<string>,
+		{ snapshot, instruments, quotes }: AccountView,
+	): { missing: Array<string>; withoutFreshQuote: Array<string> } {
+		const { config, clock } = this.#deps;
+		const isLive = (id: string) => instruments.get(id)?.isLive !== false;
+		const hasFreshQuote = (id: string) => {
+			const quote = quotes.get(id);
+			return quote !== undefined && isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs);
+		};
+		return {
+			missing: missing.filter(isLive),
+			withoutFreshQuote: [...new Set([...universe, ...snapshot.positions.keys()])].filter(
+				(id) => isLive(id) && !hasFreshQuote(id),
+			),
+		};
 	}
 
 	/**
@@ -484,10 +561,12 @@ export class AccountEngine {
 				},
 			};
 		} catch (error) {
+			const reselectionError = String(error);
 			return {
 				...unchanged,
 				instrumentIds: previous && unchanged.instrumentIds,
-				event: { type: "reselection-failed", data: { monthStart, error: String(error) } },
+				event: { type: "reselection-failed", data: { monthStart, error: reselectionError } },
+				reselectionError,
 			};
 		}
 	}
@@ -517,11 +596,11 @@ export class AccountEngine {
 	async #planCycle(
 		cycleToPlan: Omit<CycleRecord, "dust">,
 		planning: CyclePlanning,
+		view: AccountView,
 		saved: Pick<CycleSave, "strategyState" | "universe">,
 	): Promise<void> {
 		const { config, store, clock } = this.#deps;
-		const { longModelCounts, universe, entrants, ...limits } = planning;
-		const view = await this.#loadView(universe);
+		const { longModelCounts, entrants, candleErrors, ...limits } = planning;
 		const targets = new Map(Object.entries(cycleToPlan.targets));
 		const executedCounts: ExecutedCounts = Object.fromEntries(
 			Object.entries(store.getExecutedCounts()).filter(([id]) => !entrants.has(id)),
@@ -602,7 +681,12 @@ export class AccountEngine {
 			changesBelowMinimum: [...plan.belowMinimum].filter((id) => pending.has(id)),
 		});
 		for (const instrumentId of planning.frozen) {
-			this.#record("instrument-frozen", { cycleId: cycle.id, instrumentId });
+			const error = candleErrors.get(instrumentId);
+			this.#record("instrument-frozen", {
+				cycleId: cycle.id,
+				instrumentId,
+				...(error !== undefined && { error }),
+			});
 		}
 		for (const instrumentId of [...plan.dust].filter((id) => !knownDust.has(id))) {
 			const quantity = view.snapshot.positions.get(instrumentId)?.toString() ?? "0";
@@ -777,10 +861,22 @@ export class AccountEngine {
 		});
 	}
 
-	#recordEvent(event: Pick<AccountEvent, "type" | "data"> | undefined): void {
+	/** Records an event of each type only once per decision, however many ticks repeat it. */
+	#recordDecisionEvent(
+		candleOpenTime: number,
+		event: Pick<AccountEvent, "type" | "data"> | undefined,
+	): void {
+		const { store, clock } = this.#deps;
 		if (event) {
-			this.#record(event.type, event.data);
+			store.appendDecisionEvent(candleOpenTime, { time: clock.now(), ...event });
 		}
+	}
+
+	#recordPostponed(candleOpenTime: number, reasons: Record<string, JsonValue>): void {
+		this.#recordDecisionEvent(candleOpenTime, {
+			type: "decision-postponed",
+			data: { candleOpenTime, ...reasons },
+		});
 	}
 
 	#record(type: string, data: Record<string, JsonValue>): void {

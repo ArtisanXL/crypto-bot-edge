@@ -1,5 +1,6 @@
 import type {
 	CandidateList,
+	Quote,
 	Strategy,
 	StrategyInput,
 	UniverseRule,
@@ -68,6 +69,23 @@ class TestUniverseSource implements UniverseSource {
 	}
 }
 
+/** Has quotes at 100 also before the recorded ones start. */
+class EarlyMarketData extends RecordedMarketData {
+	now = 0;
+
+	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
+		const price = new Decimal(100);
+		return this.now % DAY_MS < 35 * 60_000
+			? instrumentIds.map((instrumentId) => ({
+					instrumentId,
+					bid: price,
+					ask: price,
+					timestamp: this.now,
+				}))
+			: super.getQuotes(instrumentIds);
+	}
+}
+
 /**
  * Four coins at a constant price of 100 without costs. The strategy holds 10% in each coin of its
  * universe, with one long model. January selects A and B, and February and March select B and C.
@@ -83,7 +101,7 @@ function setUp({
 	universe?: Strategy["universe"];
 } = {}) {
 	const clock = { time: at(1, 1), now: () => clock.time };
-	const marketData = new RecordedMarketData(
+	const marketData = new EarlyMarketData(
 		COINS.map((id) => ({
 			id,
 			marketType: "spot",
@@ -153,6 +171,7 @@ function setUp({
 		});
 	const tickAt = async (time: number) => {
 		clock.time = time;
+		marketData.now = time;
 		await createEngine().tick();
 	};
 	const orders = () =>
@@ -266,8 +285,57 @@ describe("reselection on the first of a month", () => {
 		await tickAt(at(1, 1));
 		source.failure = new Error("timeout");
 		await tickAt(at(2, 1));
+		await tickAt(at(2, 1, 40));
 		expect(eventsOf("decision-postponed")).toHaveLength(1);
 		expect(eventsOf("reselection-failed")).toHaveLength(1);
+	});
+});
+
+describe("a reselection that fails before 00:35", () => {
+	it("postpones the decision, which then uses the one that succeeds at 00:20", async () => {
+		const { store, source, tickAt, orders, eventsOf } = setUp();
+		await tickAt(at(1, 1));
+		source.failure = new Error("timeout");
+		await tickAt(at(2, 1, 5));
+		await tickAt(at(2, 1, 10));
+		expect(store.cycles.size).toBe(1);
+		expect(store.getUniverse()?.instrumentIds).toEqual(["A-USDT", "B-USDT"]);
+		expect(eventsOf("decision-postponed").map(({ data }) => data)).toEqual([
+			{
+				candleOpenTime: Date.UTC(2026, 0, 31),
+				missing: [],
+				reselectionError: "Error: timeout",
+			},
+		]);
+
+		source.failure = null;
+		await tickAt(at(2, 1, 20));
+		expect(store.cycles.size).toBe(2);
+		expect(store.getUniverse()?.instrumentIds).toEqual(["C-USDT", "B-USDT"]);
+		expect(orders().slice(2)).toEqual(["sell 10 A filled", "buy 10 C filled"]);
+		expect(eventsOf("reselection-failed")).toEqual([]);
+	});
+
+	it("gives way to the old universe at 00:35", async () => {
+		const { store, source, model, tickAt, orders, eventsOf } = setUp();
+		await tickAt(at(1, 1));
+		source.failure = new Error("timeout");
+		model.weight = 0.15;
+		await tickAt(at(2, 1, 34));
+		expect(store.cycles.size).toBe(1);
+		await tickAt(at(2, 1, 35));
+		expect(orders().slice(2)).toEqual(["buy 5 A filled", "buy 5 B filled"]);
+		expect(eventsOf("reselection-failed")).toHaveLength(1);
+	});
+
+	it("leaves a day without orders at 00:35 when there is no universe at all", async () => {
+		const { store, source, tickAt, orders } = setUp();
+		source.failure = new Error("timeout");
+		await tickAt(at(1, 1, 34));
+		expect(store.cycles.size).toBe(0);
+		await tickAt(at(1, 1, 35));
+		expect(store.cycles.size).toBe(1);
+		expect(orders()).toEqual([]);
 	});
 });
 

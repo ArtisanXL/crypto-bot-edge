@@ -17,3 +17,7 @@ A strategy declares either fixed instruments or a monthly rule. The engine appli
 - A changed strategy, rule or exclusion list takes effect at the next monthly reselection.
 
 A delisted instrument leaves the universe for good once it is settled, also a fixed one. Its slot stays empty until a later reselection, and it no longer counts as missing data. A coin that is listed again needs a new instrument id.
+
+## Amendment: a failed reselection postpones the decision
+
+Until 35 minutes after the candle closes, a failed reselection postpones the decision, and the next tick reselects again (ADR 0004). One that succeeds in that time is used in the same day's decision. Only a reselection that still fails afterwards has the consequences above: the old universe is traded, or a cycle without orders is recorded when there is none, and the next cycle retries.

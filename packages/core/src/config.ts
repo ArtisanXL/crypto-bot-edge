@@ -56,8 +56,16 @@ export const tradingAccountConfigSchema = z
 			driftBand: decimalBetween(0, 0.5).prefault("0"),
 			/** How long planned orders of a rebalance may wait for submission. */
 			planTtlMs: z.int().positive().default(3_600_000),
-			/** How long a decision waits for missing candles, counted from the close of the candle. */
+			/**
+			 * How long a decision waits for missing candles, fresh quotes and a reselection, counted
+			 * from the close of the candle.
+			 */
 			missingCandleGraceMs: z.int().min(0).default(2_100_000),
+			/**
+			 * Time after the close of a candle before which it is not decided. Left out means 0. Less
+			 * than the shortest candle interval, because a later close would always come first.
+			 */
+			earliestDecisionMs: z.int().min(0).lt(3_600_000).optional(),
 			/** How long an order the exchange does not know stays unresolved. */
 			unknownOrderGraceMs: z.int().positive().default(120_000),
 		}),

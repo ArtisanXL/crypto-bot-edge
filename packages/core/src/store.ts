@@ -155,6 +155,27 @@ export interface AccountStore {
 	 */
 	saveOrder(order: OrderRecord, executedCounts?: ExecutedCounts): void;
 	appendEvent(event: AccountEvent): void;
+	/**
+	 * Appends an event about the decision on the candle that opened at `candleOpenTime`, UTC epoch
+	 * ms. Does nothing when the newest decision with such events is the same and has one of this type.
+	 */
+	appendDecisionEvent(candleOpenTime: number, event: AccountEvent): void;
+}
+
+/** Types of the events that were appended for one decision. */
+export interface DecisionEvents {
+	candleOpenTime: number;
+	types: ReadonlyArray<string>;
+}
+
+/** The record after an event of `type` is appended, or null when it already has one. */
+export function addDecisionEvent(
+	previous: DecisionEvents | null,
+	candleOpenTime: number,
+	type: string,
+): DecisionEvents | null {
+	const types = previous?.candleOpenTime === candleOpenTime ? previous.types : [];
+	return types.includes(type) ? null : { candleOpenTime, types: [...types, type] };
 }
 
 const NO_KILL_SWITCH: KillSwitchState = { engaged: false, reason: null, changedAt: null };
@@ -172,6 +193,7 @@ export class MemoryAccountStore implements AccountStore {
 	#executedCounts: ExecutedCounts = {};
 	#universe: UniverseRecord | null = null;
 	#delisted: Array<string> = [];
+	#decisionEvents: DecisionEvents | null = null;
 
 	getKillSwitch(): KillSwitchState {
 		return structuredClone(this.#killSwitch);
@@ -274,5 +296,13 @@ export class MemoryAccountStore implements AccountStore {
 
 	appendEvent(event: AccountEvent): void {
 		this.events.push(structuredClone(event));
+	}
+
+	appendDecisionEvent(candleOpenTime: number, event: AccountEvent): void {
+		const added = addDecisionEvent(this.#decisionEvents, candleOpenTime, event.type);
+		if (added) {
+			this.appendEvent(event);
+			this.#decisionEvents = added;
+		}
 	}
 }

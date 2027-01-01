@@ -1,6 +1,7 @@
 import type {
 	Candle,
 	CandleRequest,
+	Instrument,
 	MarketOrder,
 	OrderReport,
 	Quote,
@@ -25,6 +26,8 @@ import {
 } from "../src/index.ts";
 
 const START = Date.UTC(2026, 0, 2, 0, 5);
+/** From `START` to 00:35 UTC, when a decision no longer waits for late data. */
+const WAIT_MS = 30 * 60_000;
 const WEIGHTS = { "BTC-USDT": 0.15, "ETH-USDT": 0.15, "SOL-USDT": 0.15 };
 
 class TestMarketData extends SyntheticMarketData {
@@ -42,11 +45,24 @@ class TestMarketData extends SyntheticMarketData {
 	withoutBid: Array<string> = [];
 	/** Instruments whose quote is one hour old. */
 	withOldQuote: Array<string> = [];
+	/** Instruments whose candle request fails. */
+	withFailingCandles: Array<string> = [];
+	notLive: Array<string> = [];
 	/** Number of quote requests that fail from now on. */
 	failingQuoteRequests = 0;
 
+	override async getInstruments(instrumentIds: ReadonlyArray<string>): Promise<Array<Instrument>> {
+		const instruments = await super.getInstruments(instrumentIds);
+		return instruments.map((instrument) =>
+			this.notLive.includes(instrument.id) ? { ...instrument, isLive: false } : instrument,
+		);
+	}
+
 	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		this.requests.push(request);
+		if (this.withFailingCandles.includes(request.instrumentId)) {
+			throw new Error("candles unavailable");
+		}
 		const listedAt = this.listedAt[request.instrumentId] ?? 0;
 		const allCandles = await super.getCandles(request);
 		const candles = allCandles.filter(({ openTime }) => openTime >= listedAt);
@@ -224,7 +240,7 @@ describe("rebalancing", () => {
 		await engine.tick();
 		const previousOrders = [...store.orders.values()];
 
-		clock.time = Date.UTC(2026, 0, 3, 0, 5);
+		clock.time = Date.UTC(2026, 0, 3, 0, 35);
 		vi.spyOn(store, "saveCycle").mockImplementationOnce(() => {
 			throw new Error("storage failed");
 		});
@@ -547,7 +563,7 @@ describe("an order that was never sent", () => {
 			await tickAfter(0);
 			model.targets = new Map([["SOL-USDT", 0.15]]);
 			marketData[problem] = ["BTC-USDT"];
-			await tickAfter(DAY_MS);
+			await tickAfter(DAY_MS + WAIT_MS);
 			expect(statuses().slice(3)).toEqual(["planned", "filled"]);
 			expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual([
 				"BTC-USDT",
@@ -586,6 +602,7 @@ describe("stale data", () => {
 	it("holds orders back while quotes are stale and drops them when the plan is old", async () => {
 		const { engine, marketData, exchange, clock, statuses } = setUp();
 		marketData.quoteDelayMs = 60_000;
+		clock.time += WAIT_MS;
 		await engine.tick();
 		expect(statuses()).toEqual(["planned", "planned", "planned"]);
 		clock.time += 3_600_001;
@@ -903,7 +920,7 @@ describe("drawdown limit", () => {
 
 describe("a missing newest candle", () => {
 	const NEXT_DECISION = START + DAY_MS;
-	const NEXT_DEADLINE = NEXT_DECISION + 30 * 60_000;
+	const NEXT_DEADLINE = NEXT_DECISION + WAIT_MS;
 
 	it("freezes only that instrument, while an instrument without a target is closed", async () => {
 		let targets = new Map(Object.entries(WEIGHTS));
@@ -997,6 +1014,130 @@ describe("a missing newest candle", () => {
 	});
 });
 
+/** Holds all three coins since the day before. From now on only SOL stays a target. */
+async function setUpHolding(
+	execution: TradingAccountConfigInput["execution"] = {},
+	universe = Object.keys(WEIGHTS),
+) {
+	const model = { targets: new Map(Object.entries(WEIGHTS)), universe };
+	const setup = setUp(
+		{ decide: () => ({ targets: model.targets, state: null }) },
+		{},
+		{
+			execution,
+		},
+	);
+	await setup.engine.tick();
+	model.targets = new Map([["SOL-USDT", 0.15]]);
+	const tickAt = async (time: number) => {
+		setup.clock.time = time;
+		await setup.createEngine({ universe: { kind: "fixed", instrumentIds: model.universe } }).tick();
+	};
+	const held = async () => [...(await setup.exchange.getSnapshot()).positions.keys()];
+	const eventsOf = (type: string) => setup.store.events.filter((event) => event.type === type);
+	return { ...setup, tickAt, held, eventsOf };
+}
+
+describe("waiting for late data", () => {
+	const MIDNIGHT = Date.UTC(2026, 0, 3);
+	const minutes = (count: number) => MIDNIGHT + count * 60_000;
+
+	it("freezes a coin whose candle request fails after 00:35, while another one exits", async () => {
+		const { marketData, store, tickAt, held, eventsOf } = await setUpHolding();
+		marketData.withFailingCandles = ["BTC-USDT"];
+		await tickAt(minutes(5));
+		await tickAt(minutes(35) - 1);
+		expect(store.cycles.size).toBe(1);
+
+		await tickAt(minutes(35));
+		expect(store.cycles.size).toBe(2);
+		expect(await held()).toEqual(["BTC-USDT", "SOL-USDT"]);
+		expect(eventsOf("instrument-frozen").map(({ data }) => data)).toEqual([
+			{
+				cycleId: store.getLatestCycle()?.id,
+				instrumentId: "BTC-USDT",
+				error: "Error: candles unavailable",
+			},
+		]);
+	});
+
+	it.each(["withoutQuote", "withOldQuote", "withoutBid"] as const)(
+		"waits for the quote of a coin of the universe until 00:35, and not beyond (%s)",
+		async (problem) => {
+			const { marketData, store, tickAt, held } = await setUpHolding();
+			marketData[problem] = ["BTC-USDT"];
+			await tickAt(minutes(5));
+			await tickAt(minutes(35) - 1);
+			expect(store.cycles.size).toBe(1);
+			expect(await held()).toHaveLength(3);
+
+			await tickAt(minutes(35));
+			expect(store.cycles.size).toBe(2);
+			expect(await held()).not.toContain("ETH-USDT");
+		},
+	);
+
+	it("waits for the quote of a held coin outside the universe", async () => {
+		const { marketData, store, tickAt, held } = await setUpHolding({}, ["SOL-USDT"]);
+		marketData.withoutQuote = ["BTC-USDT"];
+		await tickAt(minutes(5));
+		expect(store.cycles.size).toBe(1);
+
+		marketData.withoutQuote = [];
+		await tickAt(minutes(10));
+		expect(store.cycles.size).toBe(2);
+		expect(await held()).toEqual(["SOL-USDT"]);
+	});
+
+	it("does not wait for a coin that is not live", async () => {
+		const { marketData, store, tickAt, held } = await setUpHolding();
+		marketData.notLive = ["BTC-USDT"];
+		marketData.withoutCandle = ["BTC-USDT"];
+		marketData.withoutQuote = ["BTC-USDT"];
+		await tickAt(minutes(5));
+		expect(store.cycles.size).toBe(2);
+		expect(await held()).toEqual(["BTC-USDT", "SOL-USDT"]);
+	});
+
+	it("records one event per postponed decision, also after a restart", async () => {
+		const { marketData, tickAt, eventsOf } = await setUpHolding();
+		marketData.withFailingCandles = ["BTC-USDT"];
+		marketData.withoutQuote = ["ETH-USDT"];
+		await tickAt(minutes(5));
+		await tickAt(minutes(10));
+		marketData.withFailingCandles = ["BTC-USDT", "ETH-USDT"];
+		await tickAt(minutes(35));
+		await tickAt(minutes(40));
+		const first = {
+			time: minutes(5),
+			type: "decision-postponed",
+			data: {
+				candleOpenTime: MIDNIGHT - DAY_MS,
+				missing: ["BTC-USDT"],
+				withoutFreshQuote: ["ETH-USDT"],
+				errors: { "BTC-USDT": "Error: candles unavailable" },
+			},
+		};
+		expect(eventsOf("decision-postponed")).toEqual([first]);
+
+		await tickAt(minutes(40) + DAY_MS);
+		expect(eventsOf("decision-postponed").map(({ time }) => time)).toEqual([
+			minutes(5),
+			minutes(40) + DAY_MS,
+		]);
+	});
+
+	it("decides nothing before the earliest decision time, not even the candle before", async () => {
+		const { store, tickAt } = await setUpHolding({ earliestDecisionMs: 300_000 });
+		await tickAt(MIDNIGHT + DAY_MS + 2 * 60_000);
+		expect(store.cycles.size).toBe(1);
+
+		await tickAt(MIDNIGHT + DAY_MS + 5 * 60_000);
+		expect(store.cycles.size).toBe(2);
+		expect(store.getLatestCycle()?.candleOpenTime).toBe(MIDNIGHT);
+	});
+});
+
 describe("a missing quote", () => {
 	it("values a held instrument at its last price and lets another instrument exit", async () => {
 		let targets = new Map(Object.entries(WEIGHTS));
@@ -1009,7 +1150,7 @@ describe("a missing quote", () => {
 
 		marketData.withoutQuote = ["BTC-USDT"];
 		targets = new Map([["BTC-USDT", 0.15]]);
-		clock.time += DAY_MS;
+		clock.time += DAY_MS + WAIT_MS;
 		await createEngine().tick();
 		const { equity, positions } = await exchange.getSnapshot();
 		expect([...positions.keys()]).toEqual(["BTC-USDT"]);
@@ -1059,7 +1200,7 @@ async function openWhileUnpriced(
 		["BTC-USDT", 0.15],
 		["ETH-USDT", 0.15],
 	]);
-	clock.time += DAY_MS;
+	clock.time += DAY_MS + WAIT_MS;
 	await createEngine().tick();
 	return { ...setup, lastPrice, latest: exchange.submitted.at(-1)?.instrumentId };
 }
@@ -1100,6 +1241,7 @@ describe("an opening order without a quote", () => {
 		const { engine, marketData, exchange, store, clock } = setUp();
 		store.setLastPrices({ "BTC-USDT": { price: "100000", timestamp: 0 } });
 		marketData.withoutQuote = ["BTC-USDT"];
+		clock.time += WAIT_MS;
 		await engine.tick();
 		marketData.withoutQuote = [];
 		clock.time += 300_000;
@@ -1195,6 +1337,7 @@ describe("a change in the number of long models", () => {
 	it("stays pending after an expired order", async () => {
 		const { createEngine, marketData, clock, decideNextDay, trades, statuses, executedCount } =
 			setUpCounts();
+		clock.time += WAIT_MS;
 		await decideNextDay(6);
 		marketData.quoteDelayMs = 60_000;
 		await decideNextDay(7);
@@ -1399,7 +1542,8 @@ describe("buys above the available cash", () => {
 	});
 
 	it("do not count the proceeds of a coin without a quote", async () => {
-		const { decideNextDay, marketData, exchange, store } = setUpShortOfCash();
+		const { decideNextDay, marketData, exchange, store, clock } = setUpShortOfCash();
+		clock.time += WAIT_MS;
 		await decideNextDay({ "BTC-USDT": 0.6 });
 		marketData.withoutQuote = ["BTC-USDT"];
 		await decideNextDay({ "ETH-USDT": 0.8 });
@@ -1422,10 +1566,11 @@ describe("buys above the available cash", () => {
 	});
 
 	it("leave no share to a coin without a quote", async () => {
-		const { decideNextDay, marketData, exchange } = setUpShortOfCash({
+		const { decideNextDay, marketData, exchange, clock } = setUpShortOfCash({
 			feeRate: "0",
 			slippageRate: "0",
 		});
+		clock.time += WAIT_MS;
 		await decideNextDay({ "BTC-USDT": 0.5 });
 		marketData.withoutQuote = ["SOL-USDT"];
 		await decideNextDay({ "BTC-USDT": 0.5, "ETH-USDT": 0.4, "SOL-USDT": 0.4 });

@@ -114,6 +114,26 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			expect(await readEvents()).toEqual(events);
 		});
 
+		it("appends an event of each type once per decision", async () => {
+			const { access, readEvents } = await open();
+			const candleOpenTime = Date.UTC(2026, 0, 1);
+			const event = { time: CREATED_AT, type: "postponed", data: { attempt: 1 } };
+			const repeated = { time: CREATED_AT + 1, type: "postponed", data: { attempt: 2 } };
+			const other = { time: CREATED_AT + 1, type: "failed", data: {} };
+			await access((store) => {
+				store.appendDecisionEvent(candleOpenTime, event);
+			});
+			await access((store) => {
+				store.appendDecisionEvent(candleOpenTime, repeated);
+				store.appendDecisionEvent(candleOpenTime, other);
+			});
+			await access((store) => {
+				store.appendDecisionEvent(candleOpenTime, repeated);
+				store.appendDecisionEvent(candleOpenTime + 1, repeated);
+			});
+			expect(await readEvents()).toEqual([event, other, repeated]);
+		});
+
 		it("saves the kill switch with the orders it changes, or nothing when one of them fails", async () => {
 			const { access } = await open();
 			const engaged = { engaged: true, reason: "test", changedAt: CREATED_AT };
