@@ -123,6 +123,8 @@ The summary shows the SHA-256 of the dataset and what to review before any resul
 - The registration is the committed one, and the period is the registered one.
 - The SHA-256 of the dataset is the one in `apps/backtest/registrations/trend-basket-dataset.json`, which must be for the same registration and period. Until that file is committed, every real dataset is refused.
 
+The registered run was made on 2027-01-01. [The result note](docs/research/trend-basket-backtest.md) has its outcome, the full report and the rules for a rerun.
+
 ## Run the Worker locally
 
 1. Copy `apps/bot/.dev.vars.example` to `apps/bot/.dev.vars` and replace the value with a random token of at least 32 characters, for example from `openssl rand -hex 32`. Shorter tokens are refused.
