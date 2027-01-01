@@ -51,7 +51,7 @@ export interface EngineDependencies {
 interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
 	/**
 	 * An instrument that is left out has 0. Undefined for a rebalance of a strategy without trend
-	 * models; a flatten always sets every count to 0.
+	 * models. A flatten has an empty map, so that every sale sets its count to 0.
 	 */
 	longModelCounts: ReadonlyMap<string, number> | undefined;
 	/** Instruments that enter the universe in this cycle. Their executed count starts at 0. */
@@ -333,7 +333,7 @@ export class AccountEngine {
 			return;
 		}
 		const view = await this.#loadView();
-		const { sellable } = this.#sortPositions(view);
+		const { sellable } = this.#classifyPositions(view);
 		if (sellable.size > 0) {
 			const createdAt = clock.now();
 			await this.#planCycle(
@@ -363,7 +363,7 @@ export class AccountEngine {
 	async #finishFlatten(): Promise<void> {
 		const { store } = this.#deps;
 		const view = await this.#loadView();
-		const { dust } = this.#sortPositions(view);
+		const { dust } = this.#classifyPositions(view);
 		const { flatten, ...killSwitch } = store.getKillSwitch();
 		if (
 			flatten &&
@@ -376,10 +376,12 @@ export class AccountEngine {
 	}
 
 	/**
-	 * Sorts the positions for a flatten. One without a fresh quote is in neither set, unless it is
-	 * smaller than one lot, and so is one whose sale is still on its way.
+	 * Which positions a flatten can sell now, and which it leaves as dust. Dust is valued at the mid
+	 * price, so that a bid that is only briefly low does not end the flatten. One without a fresh
+	 * quote is in neither set, unless it is smaller than one lot, and so is one whose sale is still on
+	 * its way.
 	 */
-	#sortPositions(view: AccountView): { sellable: Set<string>; dust: Set<string> } {
+	#classifyPositions(view: AccountView): { sellable: Set<string>; dust: Set<string> } {
 		const { config, store } = this.#deps;
 		const quotes = this.#freshQuotes(view);
 		const prices = new Map([...quotes].map(([id, quote]) => [id, midPrice(quote)]));
@@ -397,9 +399,12 @@ export class AccountEngine {
 			}
 			const { instruments } = view;
 			const { slippageRate } = config.paper;
-			if (isDust(id, position, { instruments, quotes, prices, slippageRate })) {
+			if (isDust(id, position, { instruments, quotes: new Map(), prices, slippageRate })) {
 				dust.add(id);
-			} else if (quotes.has(id)) {
+			} else if (
+				quotes.has(id) &&
+				!isDust(id, position, { instruments, quotes, prices, slippageRate })
+			) {
 				sellable.add(id);
 			}
 		}

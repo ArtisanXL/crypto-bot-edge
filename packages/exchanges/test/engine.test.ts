@@ -1790,6 +1790,24 @@ describe("an open flatten", () => {
 		expect(await heldIds(bot)).toEqual([]);
 	});
 
+	it("does not take a position for dust because of one low bid", async () => {
+		const bot = setUpBot();
+		const { engine, marketData, tickAfter } = bot;
+		await tickAfter(0);
+		const getQuotes = marketData.getQuotes.bind(marketData);
+		const spy = vi
+			.spyOn(marketData, "getQuotes")
+			.mockImplementation(async (ids) =>
+				(await getQuotes(ids)).map((quote) => ({ ...quote, bid: new Decimal("0.01") })),
+			);
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toHaveLength(3);
+		spy.mockRestore();
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+	});
+
 	it("ends with dust, which needs a fresh quote to be told from a position", async () => {
 		const { engine, setMinimum, marketData, decideNextDay, store, clock } = setUpCounts();
 		await decideNextDay(1);

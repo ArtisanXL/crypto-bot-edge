@@ -398,6 +398,41 @@ describe("control calls and status during trouble", () => {
 		expect(flat.killSwitch.flatten).toBeUndefined();
 	});
 
+	it.each(["tick", "release"])(
+		"sells the others while one coin has no quote, then ends with a %s after an eviction",
+		async (end) => {
+			const { nextTickAt, positions } = await tradeOnce();
+			const getQuotes = SyntheticMarketData.prototype.getQuotes;
+			const spy = vi
+				.spyOn(SyntheticMarketData.prototype, "getQuotes")
+				.mockImplementation(async function (this: SyntheticMarketData, instrumentIds) {
+					return getQuotes.call(
+						this,
+						instrumentIds.filter((id) => id !== "BTC-USDT"),
+					);
+				});
+			await callAccount("POST", "flatten");
+			const unsold = { "BTC-USDT": positions["BTC-USDT"] };
+			await vi.waitFor(async () => {
+				const status = await callAccount("GET", "status");
+				expect(status.positions).toEqual(unsold);
+				expect(status.killSwitch.flatten).toBeDefined();
+				expect(status.nextTickAt).toBe(nextTickAt);
+			});
+
+			await evictDurableObject(getAccount());
+			spy.mockRestore();
+			if (end === "release") {
+				await callAccount("POST", "release-kill-switch");
+			}
+			await runDurableObjectAlarm(getAccount());
+			const ended = await callAccount("GET", "status");
+			expect(ended.killSwitch.flatten).toBeUndefined();
+			expect(ended.killSwitch.engaged).toBe(end === "tick");
+			expect(ended.positions).toEqual(end === "tick" ? {} : unsold);
+		},
+	);
+
 	it("starts a flatten that arrives while an earlier stop is carried out", async () => {
 		await tradeOnce();
 		let isResumed = false;
@@ -437,10 +472,12 @@ describe("control calls and status during trouble", () => {
 		const { held, resume } = holdQuotes(0);
 		await callAccount("POST", "flatten");
 		await held();
-		const release = callAccount("POST", "release-kill-switch");
-		await scheduler.wait(20);
-		resume();
-		const released = await release;
+		await runInDurableObject(getAccount(), async (instance) => {
+			const release = instance.releaseKillSwitch("owner");
+			resume();
+			await release;
+		});
+		const released = await callAccount("GET", "status");
 		expect(released.killSwitch.engaged).toBe(false);
 		expect(released.positions).toEqual({});
 	});
