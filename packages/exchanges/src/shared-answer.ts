@@ -26,6 +26,11 @@ export class SharedAnswer<T> {
 		this.#clock = clock;
 	}
 
+	/** The newest answer and when it arrived, UTC epoch ms, however old it is. */
+	get latest(): { answer: T; time: number } | null {
+		return this.#loaded;
+	}
+
 	async get(signal?: AbortSignal): Promise<T> {
 		signal?.throwIfAborted();
 		const age = this.#loaded ? this.#clock.now() - this.#loaded.time : Infinity;

@@ -100,6 +100,20 @@ _Avoid_: Frozen (which is the engine's response to a missing candle), suspended
 The forced close of a position in a delisted instrument at a loss, made by the simulated exchange and not by an order.
 _Avoid_: Liquidation, sale
 
+### Watching
+
+**Tick**:
+One periodic check of a trading account. It marks the account to market, sends orders that wait, and makes a decision when one is due.
+_Avoid_: Cycle, which is one decision
+
+**Good tick**:
+A tick that finished without an error and had fresh quotes for at least 80% of the value of the holdings or, without holdings, for at least half of the universe. While the universe is empty, a loaded price list is enough.
+_Avoid_: Successful tick, healthy tick
+
+**Waiting account**:
+A trading account without a start day. It reads and measures market data, but makes no decision and no order.
+_Avoid_: Paused, disabled
+
 ### Protecting
 
 **Risk layer**:

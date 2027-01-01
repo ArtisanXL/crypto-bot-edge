@@ -8,11 +8,11 @@ const MAX_TRIES = 6;
 /** Longest wait before the second try. It doubles with each further one. */
 const FIRST_BACKOFF_MS = 2000;
 
-/**
- * Service unavailable, endpoint timeout, rate limit, system busy, system error and too frequent
- * operations. OKX can send them with HTTP 200.
- */
-const TEMPORARY_CODES = new Set(["50001", "50004", "50011", "50013", "50026", "50040"]);
+/** Service unavailable, endpoint timeout, system busy and system error. Can come with HTTP 200. */
+const TEMPORARY_CODES = new Set(["50001", "50004", "50013", "50026"]);
+
+/** Rate limit and too frequent operations. Can come with HTTP 200. */
+const REFUSAL_CODES = new Set(["50011", "50040"]);
 
 const answerSchema = z.object({
 	code: z.string(),
@@ -23,6 +23,18 @@ const answerSchema = z.object({
 /** A failure that another try may solve. */
 class TemporaryError extends Error {
 	override readonly name = "TemporaryError";
+}
+
+/** OKX refused the request because of too many requests, possibly by others on the same address. */
+class RefusedError extends TemporaryError {}
+
+export interface RequestCounts {
+	/** Every try counts. */
+	sent: number;
+	/** Because of too many requests. */
+	refused: number;
+	/** For any other reason, a timeout included. A request that the caller ended does not count. */
+	failed: number;
 }
 
 function parseAnswer(text: string): z.infer<typeof answerSchema> | undefined {
@@ -49,14 +61,24 @@ async function request(path: string, url: string, signal: AbortSignal): Promise<
 	}
 	const details = answer ? `code ${answer.code} ${answer.msg}` : "no valid answer";
 	const message = `OKX failed for ${path}: HTTP ${status}, ${details}`;
-	const isTemporary =
-		status === 429 || status >= 500 || (answer && TEMPORARY_CODES.has(answer.code));
+	if (status === 429 || (answer && REFUSAL_CODES.has(answer.code))) {
+		throw new RefusedError(message);
+	}
+	const isTemporary = status >= 500 || (answer && TEMPORARY_CODES.has(answer.code));
 	throw isTemporary ? new TemporaryError(message) : new Error(message);
 }
 
 /** Reads OKX's public REST API, within limits that leave room for others on the same address. */
 export class OkxRest {
 	readonly #slots = new RequestSlots();
+	#counts: RequestCounts = { sent: 0, refused: 0, failed: 0 };
+
+	/** Returns the counts since the last call, and starts again from 0. */
+	takeCounts(): RequestCounts {
+		const counts = this.#counts;
+		this.#counts = { sent: 0, refused: 0, failed: 0 };
+		return counts;
+	}
 
 	/**
 	 * Returns the `data` of the answer. Tries a temporary failure again, up to 6 tries in total, and
@@ -90,12 +112,20 @@ export class OkxRest {
 		const timer = setTimeout(() => {
 			timeout.abort(new Error(`Timeout after ${TIMEOUT_MS} ms`));
 		}, TIMEOUT_MS);
+		this.#counts.sent += 1;
 		try {
 			return await request(
 				path,
 				url,
 				signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
 			);
+		} catch (error) {
+			if (error instanceof RefusedError) {
+				this.#counts.refused += 1;
+			} else if (!signal?.aborted) {
+				this.#counts.failed += 1;
+			}
+			throw error;
 		} finally {
 			clearTimeout(timer);
 		}

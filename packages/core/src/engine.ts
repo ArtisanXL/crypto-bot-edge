@@ -6,7 +6,14 @@ import { isFreshQuote, isValidQuote, isWithinMaxSpread, midPrice } from "./marke
 import type { PlanInput } from "./planner.ts";
 import { isDust, planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { canSetPrice, evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
+import {
+	canSetPrice,
+	evaluateOrder,
+	hasFreshPrices,
+	markDrawdown,
+	markRiskDay,
+	readEquity,
+} from "./risk.ts";
 import type {
 	AccountEvent,
 	AccountStore,
@@ -46,6 +53,19 @@ export interface EngineDependencies {
 	 * milliseconds. That delays every target and reselection, but no price or limit. Defaults to 0.
 	 */
 	decisionDelayMs?: number;
+}
+
+export interface TickOptions {
+	/**
+	 * False while the account waits for its start: everything but the decision still runs. Defaults
+	 * to true.
+	 */
+	canDecide?: boolean;
+}
+
+export interface TickResult {
+	/** Whether the prices that the account was marked to market with were fresh enough. */
+	hasFreshPrices: boolean;
 }
 
 interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
@@ -213,14 +233,24 @@ export class AccountEngine {
 	}
 
 	/** Safe to repeat: a closed candle is decided once, and orders are submitted once. */
-	async tick(): Promise<void> {
-		const { store } = this.#deps;
+	async tick({ canDecide = true }: TickOptions = {}): Promise<TickResult> {
+		const { config, store, clock } = this.#deps;
 		const wasEngaged = store.getKillSwitch().engaged;
 		if (wasEngaged) {
 			await this.#tryCancelOpeningOrders();
 		}
 		await this.#reconcileOrders();
-		await this.markToMarket();
+		const view = await this.#loadView();
+		this.#checkDrawdown(view);
+		const result = {
+			hasFreshPrices: hasFreshPrices({
+				limits: config.risk,
+				snapshot: view.snapshot,
+				universe: this.getUniverse(),
+				quotes: view.quotes,
+				now: clock.now(),
+			}),
+		};
 		if (!wasEngaged && store.getKillSwitch().engaged) {
 			await this.#tryCancelOpeningOrders();
 		}
@@ -229,7 +259,10 @@ export class AccountEngine {
 		} else {
 			await this.#executePlannedOrders();
 		}
-		await this.#decide();
+		if (canDecide) {
+			await this.#decide();
+		}
+		return result;
 	}
 
 	/**

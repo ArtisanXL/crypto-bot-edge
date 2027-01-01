@@ -75,6 +75,44 @@ export function canSetPrice(
 	);
 }
 
+/** Smallest share of the value of the holdings that needs a fresh quote in a good tick. */
+const MIN_FRESH_HOLDINGS = 0.8;
+/** The same for the instruments of the universe, while nothing is held. */
+const MIN_FRESH_UNIVERSE = 0.5;
+
+/**
+ * Whether prices were fresh enough for a good tick: for 80% of the value of the holdings or, without
+ * holdings, for half of the universe. With an empty universe too, no price is needed. A quote above
+ * the maximum spread counts as not fresh.
+ */
+export function hasFreshPrices({
+	limits,
+	snapshot,
+	universe,
+	quotes,
+	now,
+}: Pick<RiskContext, "snapshot" | "quotes" | "now"> & {
+	limits: Pick<RiskLimits, "maxQuoteAgeMs" | "maxSpread">;
+	universe: ReadonlyArray<string>;
+}): boolean {
+	const isFresh = (id: string) => canSetPrice(quotes.get(id), now, limits);
+	if (snapshot.positions.size === 0) {
+		return universe.filter(isFresh).length >= universe.length * MIN_FRESH_UNIVERSE;
+	}
+	let total = ZERO;
+	let fresh = ZERO;
+	for (const [id, quantity] of snapshot.positions) {
+		const price = snapshot.valuations.get(id)?.price;
+		if (!price) {
+			return false;
+		}
+		const value = quantity.times(price).abs();
+		total = total.plus(value);
+		fresh = isFresh(id) ? fresh.plus(value) : fresh;
+	}
+	return fresh.gte(total.times(MIN_FRESH_HOLDINGS));
+}
+
 /**
  * Checks one order against actual positions. Reducing orders always pass, so that
  * no limit can trap the account in a position. An order marked reduce-only that would
