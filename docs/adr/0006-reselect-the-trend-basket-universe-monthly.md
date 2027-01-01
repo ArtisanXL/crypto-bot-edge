@@ -28,4 +28,4 @@ On OKX the candidates are the live USDT spot pairs that OKX classifies as crypto
 
 - A pair in any other state is unavailable and only left out itself.
 - Volumes are requested only for coins that pass the listing age and both exclusion lists.
-- One missing answer fails the reselection, also an answer without any candle. A day without a candle in an answer that has others counts as zero volume.
+- One missing answer fails the reselection, also an answer with fewer candles than requested. A day without a candle in a complete answer counts as zero volume.

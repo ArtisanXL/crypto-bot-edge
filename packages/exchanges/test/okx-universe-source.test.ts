@@ -188,6 +188,13 @@ describe("volumes from OKX", () => {
 		await expect(reselect()).rejects.toThrow(/LOST-USDT|history-candles/u);
 	});
 
+	it("fail the reselection when an answer covers fewer days than the coin is listed", async () => {
+		servePairs([pair("BTC"), pair("SHORT")]);
+		serveVolumes({ "SHORT-USDT": { days: 29 } });
+
+		await expect(reselect()).rejects.toThrow("SHORT-USDT");
+	});
+
 	it("stop the other requests after a failure", async () => {
 		servePairs([pair("BAD"), ...Array.from({ length: 40 }, (_, index) => pair(`C${index}`))]);
 		server.replies.set(CANDLES, async (request) =>

@@ -81,8 +81,8 @@ const instrumentSchema = z.object({
 });
 
 const stateSchema = z.object({ state: z.string().min(1) });
-const pairSchema = stateSchema.extend({ quoteCcy: z.string(), instCategory: z.string() });
-const livePairSchema = z.object({ baseCcy: z.string().min(1), listTime: time });
+const listingSchema = stateSchema.extend({ quoteCcy: z.string(), instCategory: z.string() });
+const liveListingSchema = z.object({ baseCcy: z.string().min(1), listTime: time });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
 	const result = schema.safeParse(value);
@@ -121,8 +121,8 @@ function isLiveState({ state }: { state: string }): boolean {
 /** A candle with its exact volumes. */
 export interface OkxCandle extends Candle, RecordedVolume {}
 
-/** A spot pair that OKX trades now. */
-export interface OkxPair {
+/** A spot instrument that OKX trades now. */
+export interface OkxListing {
 	instrumentId: string;
 	baseAsset: string;
 	quoteAsset: string;
@@ -190,23 +190,23 @@ export class OkxMarketData implements MarketData {
 	}
 
 	/**
-	 * Returns every USDT pair that OKX classifies as crypto. Those in any other state than live are
+	 * Returns every USDT instrument that OKX classifies as crypto. Those in any other state than live are
 	 * only named in `unavailable`. The list is at most 24 hours old.
 	 */
-	async getCryptoPairs({ signal }: AbortOptions = {}): Promise<{
-		live: Array<OkxPair>;
+	async getCryptoInstruments({ signal }: AbortOptions = {}): Promise<{
+		live: Array<OkxListing>;
 		unavailable: Array<string>;
 	}> {
-		const live: Array<OkxPair> = [];
+		const live: Array<OkxListing> = [];
 		const unavailable: Array<string> = [];
 		for (const [instrumentId, listed] of await this.#instruments.get(signal)) {
 			const name = `instrument ${instrumentId}`;
-			const pair = parse(pairSchema, listed, name);
-			if (pair.quoteCcy !== QUOTE_ASSET || pair.instCategory !== CRYPTO_CATEGORY) {
+			const listing = parse(listingSchema, listed, name);
+			if (listing.quoteCcy !== QUOTE_ASSET || listing.instCategory !== CRYPTO_CATEGORY) {
 				continue;
 			}
-			if (isLiveState(pair)) {
-				const { baseCcy, listTime } = parse(livePairSchema, listed, name);
+			if (isLiveState(listing)) {
+				const { baseCcy, listTime } = parse(liveListingSchema, listed, name);
 				live.push({ instrumentId, baseAsset: baseCcy, quoteAsset: QUOTE_ASSET, listTime });
 			} else {
 				unavailable.push(instrumentId);
