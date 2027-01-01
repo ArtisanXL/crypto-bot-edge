@@ -60,8 +60,13 @@ export class SqlAccountStore implements AccountStore {
 		);
 	}
 
-	setKillSwitch(state: KillSwitchState): void {
-		this.#storage.kv.put("kill-switch", state);
+	setKillSwitch(state: KillSwitchState, orders: ReadonlyArray<OrderRecord> = []): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.kv.put("kill-switch", state);
+			for (const order of orders) {
+				this.saveOrder(order);
+			}
+		});
 	}
 
 	getRiskDay(): RiskDay | null {
