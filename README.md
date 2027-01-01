@@ -163,14 +163,14 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 
 ### Data quality
 
-Every 5-minute check, called a tick, stores whether it was good: it finished without an error, and prices were fresh for at least 80% of the value of the holdings or, without holdings, for at least half of the coins that the account may hold. While there are no such coins yet, a loaded price list is enough. `lastTick` shows the newest tick, and `dataQuality` covers the ticks of the last 7 days:
+Every 5-minute check, called a tick, stores whether it was good: it finished without an error, and prices were fresh for at least 80% of the value of the holdings or, without holdings, for at least half of the coins that the account may hold. A price above `maxSpread` counts as not fresh here too. While there are no such coins yet, a loaded price list is enough. `lastTick` shows the newest tick, and `dataQuality` covers the ticks of the last 7 days:
 
 | Field | Meaning |
 |---|---|
 | `since`, `tickCount`, `goodTickCount` | End of the oldest tick included, all ticks, and the good ones |
 | `requests` | Requests `sent` to OKX, every retry included, those `refused` because of too many requests, and those that `failed` for another reason |
 | `refusedShare` | Refused requests as a share of all, or `null` without a request |
-| `quoteAges` | Age of the prices when they arrived, by OKX's own time, for the 30 coins with the largest volume of the last 24 hours. `staleShare` is the share that was older than `maxQuoteAgeMs`. Empty although ticks are good: OKX marks no coin as crypto, and no universe could be selected. |
+| `quoteAges` | Age of the prices when they arrived, by OKX's own time, for the 50 coins with the largest volume of the last 24 hours that no exclusion list names. `staleShare` is the share that was older than `maxQuoteAgeMs`. Empty although ticks are good: OKX marks no coin as crypto, and no universe could be selected. |
 
 The account that reads OKX also logs each tick as `tick-measured`. While OKX is down, its ticks fail, and the next one still follows 5 minutes after the last. Status and the kill switch keep answering at once. A release waits for the running tick, which can take about two minutes then.
 

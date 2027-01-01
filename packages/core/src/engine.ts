@@ -240,8 +240,7 @@ export class AccountEngine {
 			await this.#tryCancelOpeningOrders();
 		}
 		await this.#reconcileOrders();
-		const view = await this.#loadView();
-		this.#checkDrawdown(view);
+		const view = await this.#markToMarket();
 		const result = {
 			hasFreshPrices: hasFreshPrices({
 				limits: config.risk,
@@ -270,7 +269,13 @@ export class AccountEngine {
 	 * breach engages the kill switch. Makes no decision and sends no order.
 	 */
 	async markToMarket(): Promise<void> {
-		this.#checkDrawdown(await this.#loadView());
+		await this.#markToMarket();
+	}
+
+	async #markToMarket(): Promise<AccountView> {
+		const view = await this.#loadView();
+		this.#checkDrawdown(view);
+		return view;
 	}
 
 	/** An open flatten stays open. */

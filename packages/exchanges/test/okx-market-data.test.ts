@@ -627,9 +627,11 @@ describe("measuring OKX", () => {
 		expect(marketData.takeMeasurement().quoteAgesMs).toEqual({});
 	});
 
-	it("measures only the 30 live USDT coins with the largest volume", async () => {
-		const ids = Array.from({ length: 32 }, (_, index) => `C${index}-USDT`);
+	it("measures only the 50 live USDT coins with the largest volume that a universe may hold", async () => {
+		const ids = Array.from({ length: 52 }, (_, index) => `C${index}-USDT`);
 		const others = [
+			listing("USDC-USDT"),
+			listing("STETH-USDT"),
 			listing("STOCK-USDT", { instCategory: "3" }),
 			listing("HALT-USDT", { state: "suspend" }),
 			listing("ETH-BTC", { quoteCcy: "BTC" }),
@@ -639,7 +641,7 @@ describe("measuring OKX", () => {
 			okxAnswer([
 				...ids.map((id, index) => ticker(id, 100, String(1000 + index * 1000))),
 				...others.map(({ instId }) => ticker(instId, 100, "99999999")),
-				{ instId: "C31-USDT", ts: "" },
+				{ instId: "C51-USDT", ts: "" },
 			]),
 		);
 		server.replies.set(INSTRUMENTS, () => okxAnswer([...ids.map((id) => listing(id)), ...others]));
@@ -647,7 +649,7 @@ describe("measuring OKX", () => {
 		await loadBoth(marketData);
 
 		expect(Object.keys(marketData.takeMeasurement().quoteAgesMs)).toEqual(
-			ids.slice(1, 31).toReversed(),
+			ids.slice(1, 51).toReversed(),
 		);
 	});
 });

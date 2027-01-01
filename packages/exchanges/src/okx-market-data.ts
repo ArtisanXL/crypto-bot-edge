@@ -13,10 +13,12 @@ import {
 	intervalMs,
 	isValidQuote,
 	lastClosedOpenTime,
+	UNIVERSE_EXCLUSIONS,
 	ZERO,
 } from "@crypto-bot-edge/core";
 import { z } from "zod";
 import type { RequestCounts } from "./okx-rest.ts";
+import { OKX_EXCLUSIONS } from "./okx-exclusions.ts";
 import { OkxRest } from "./okx-rest.ts";
 import type { RecordedVolume } from "./recorded-market-data.ts";
 import { SharedAnswer } from "./shared-answer.ts";
@@ -25,7 +27,7 @@ const MAX_PAGE_SIZE = 300;
 const QUOTES_MAX_AGE_MS = 5000;
 const INSTRUMENTS_MAX_AGE_MS = DAY_MS;
 /** Number of instruments whose quote ages are measured. */
-const MEASURED_COUNT = 30;
+const MEASURED_COUNT = 50;
 const QUOTE_ASSET = "USDT";
 /** `instCategory` of cryptocurrencies. Stocks, commodities, currencies and bonds have others. */
 const CRYPTO_CATEGORY = "1";
@@ -87,6 +89,7 @@ const instrumentSchema = z.object({
 
 const stateSchema = z.object({ state: z.string().min(1) });
 const listingSchema = stateSchema.extend({ quoteCcy: z.string(), instCategory: z.string() });
+const measuredSchema = listingSchema.extend({ baseCcy: z.string() });
 const liveListingSchema = z.object({ baseCcy: z.string().min(1), listTime: time });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
@@ -123,6 +126,10 @@ function isCryptoListing({ quoteCcy, instCategory }: z.infer<typeof listingSchem
 	return quoteCcy === QUOTE_ASSET && instCategory === CRYPTO_CATEGORY;
 }
 
+function isExcluded(baseAsset: string): boolean {
+	return UNIVERSE_EXCLUSIONS.assets.has(baseAsset) || OKX_EXCLUSIONS.assets.has(baseAsset);
+}
+
 function isLiveState({ state }: { state: string }): boolean {
 	return state === "live";
 }
@@ -147,9 +154,9 @@ export interface OkxMarketDataOptions {
 export interface OkxMeasurement {
 	requests: RequestCounts;
 	/**
-	 * Age of each quote when it arrived, in milliseconds by instrument id, for the 30 live USDT
-	 * instruments with the largest volume of the last 24 hours that OKX classifies as crypto. Empty
-	 * without new quotes, and while no such instrument is known.
+	 * Age of each quote when it arrived, in milliseconds by instrument id, for the 50 live USDT
+	 * instruments with the largest volume of the last 24 hours that OKX classifies as crypto and no
+	 * exclusion list names. Empty without new quotes, and while no such instrument is known.
 	 */
 	quoteAgesMs: Record<string, number>;
 }
@@ -321,9 +328,11 @@ export class OkxMarketData implements MarketData {
 		}
 		this.#measuredQuotesTime = tickers.time;
 		const measured = [...tickers.answer].flatMap(([id, ticker]) => {
-			const listing = listingSchema.safeParse(instruments.answer.get(id)).data;
+			const listing = measuredSchema.safeParse(instruments.answer.get(id)).data;
 			const activity = activitySchema.safeParse(ticker).data;
-			return listing && isCryptoListing(listing) && isLiveState(listing) && activity
+			const isMeasured =
+				listing && isCryptoListing(listing) && isLiveState(listing) && !isExcluded(listing.baseCcy);
+			return isMeasured && activity
 				? [{ id, volume: activity.volCcy24h, ageMs: tickers.time - activity.ts }]
 				: [];
 		});

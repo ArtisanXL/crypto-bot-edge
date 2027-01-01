@@ -27,8 +27,8 @@ const TICK_INTERVAL_MS = 300_000;
 const PENDING_STOP_KEY = "cancellation-pending";
 const NEXT_TICK_KEY = "next-tick-at";
 const RECENT_ORDER_COUNT = 20;
-/** Number of newest ticks that the data quality covers: 7 days. */
-const MEASURED_TICK_COUNT = (7 * DAY_MS) / TICK_INTERVAL_MS;
+/** Period that the data quality covers, in milliseconds. */
+const MEASURED_MS = 7 * DAY_MS;
 
 /** Decimal values are strings. Times are UTC epoch ms. */
 export interface TradingAccountStatus {
@@ -183,7 +183,9 @@ export class TradingAccount extends DurableObject<Env> {
 			lastTick: this.#ticks.getLast(),
 			nextTickAt: await this.ctx.storage.getAlarm(),
 			dataQuality: summarizeTicks(
-				this.#ticks.getRecent(MEASURED_TICK_COUNT),
+				this.#ticks
+					.getRecent(MEASURED_MS / TICK_INTERVAL_MS)
+					.filter(({ time }) => time > now - MEASURED_MS),
 				this.#config.risk.maxQuoteAgeMs,
 			),
 		};

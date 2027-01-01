@@ -107,7 +107,7 @@ One periodic check of a trading account. It marks the account to market, sends o
 _Avoid_: Cycle, which is one decision
 
 **Good tick**:
-A tick that finished without an error and had fresh quotes for at least 80% of the value of the holdings or, without holdings, for at least half of the universe. While the universe is empty, a loaded price list is enough.
+A tick that finished without an error and had fresh quotes for at least 80% of the value of the holdings or, without holdings, for at least half of the universe. A quote above the maximum spread counts as not fresh. While the universe is empty, a loaded price list is enough.
 _Avoid_: Successful tick, healthy tick
 
 **Waiting account**:
