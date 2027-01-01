@@ -66,7 +66,7 @@ interface DecisionCandles {
 	candles: ReadonlyMap<string, ReadonlyArray<Candle>>;
 	/** Instruments of the universe without that candle. */
 	missing: ReadonlyArray<string>;
-	/** Why a request failed, by instrument id. */
+	/** Why the candles could not be read, by instrument id. */
 	errors: ReadonlyMap<string, string>;
 }
 
@@ -77,7 +77,10 @@ interface DecisionUniverse {
 	entrants: ReadonlySet<string>;
 	/** To save with the cycle. Undefined without a successful reselection. */
 	reselected?: UniverseRecord;
-	/** To record once the cycle is saved, or a failure also when the decision is postponed. */
+	/**
+	 * To record once the cycle is saved. A failure also when too many candles are missing after the
+	 * wait for late data.
+	 */
 	event?: Pick<AccountEvent, "type" | "data">;
 	/** Why the reselection failed. Undefined when it succeeded or was not due. */
 	reselectionError?: string;
@@ -171,6 +174,11 @@ function countsAfterPlanning(input: {
  */
 export class AccountEngine {
 	readonly #deps: EngineDependencies;
+	/**
+	 * A successful reselection whose cycle is not saved yet, so that a postponed decision does not
+	 * need the source again. After a restart it is selected again from the same data.
+	 */
+	#unsavedReselection: Awaited<ReturnType<typeof reselectUniverse>> | null = null;
 
 	constructor(deps: EngineDependencies) {
 		if (deps.strategy.universe.kind === "monthly" && !deps.universeSource) {
@@ -198,6 +206,7 @@ export class AccountEngine {
 		const delisted = store.getDelisted();
 		if (!delisted.includes(instrumentId)) {
 			store.setDelisted([...delisted, instrumentId]);
+			this.#unsavedReselection = null;
 			this.#record("instrument-delisted", { instrumentId });
 		}
 	}
@@ -409,9 +418,6 @@ export class AccountEngine {
 			return;
 		}
 		const frozen = new Set(missing);
-		for (const [instrumentId, series] of candles) {
-			assertValidCandles(instrumentId, series, candleCount(instrumentId), lengthMs);
-		}
 		const decision = strategy.decide({
 			candleOpenTime,
 			universe,
@@ -464,7 +470,7 @@ export class AccountEngine {
 		await this.#executePlannedOrders();
 	}
 
-	/** A failed request counts as a missing candle of that instrument alone. */
+	/** A failed request or an invalid series counts as a missing candle of that instrument alone. */
 	async #loadCandles(
 		universe: ReadonlyArray<string>,
 		candleOpenTime: number,
@@ -481,6 +487,12 @@ export class AccountEngine {
 						lastOpenTime: candleOpenTime,
 						count: candleCount(instrumentId),
 					});
+					assertValidCandles(
+						instrumentId,
+						series,
+						candleCount(instrumentId),
+						intervalMs(strategy.interval),
+					);
 					return [instrumentId, series];
 				} catch (error) {
 					errors.set(instrumentId, String(error));
@@ -534,13 +546,17 @@ export class AccountEngine {
 			return unchanged;
 		}
 		try {
-			const { universe: reselected, unavailable } = await reselectUniverse({
+			if (this.#unsavedReselection?.universe.monthStart !== monthStart) {
+				this.#unsavedReselection = null;
+			}
+			this.#unsavedReselection ??= await reselectUniverse({
 				source: universeSource,
 				rule: universe.rule,
 				monthStart,
 				previous,
 				delisted: new Set(store.getDelisted()),
 			});
+			const { universe: reselected, unavailable } = this.#unsavedReselection;
 			const { instrumentIds } = reselected;
 			const old = previous?.instrumentIds ?? [];
 			const added = instrumentIds.filter((id) => !old.includes(id));

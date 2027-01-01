@@ -58,6 +58,10 @@ _Avoid_: Bar, current candle
 One decision, for one closed candle, together with the orders planned from it. A flatten is also a cycle.
 _Avoid_: Run, rebalance job
 
+**Postponed decision**:
+A decision that waits for late data: a due reselection, a newest candle or a fresh quote. The next tick tries again, until a deadline after the candle closes.
+_Avoid_: Skipped cycle, delayed decision (which is a backtest setting)
+
 **Frozen instrument**:
 An instrument whose newest closed candle is missing. Its position is kept and it gets no orders, while the others are decided as usual.
 _Avoid_: Paused, skipped

@@ -445,8 +445,12 @@ describe("strategy state and history", () => {
 		vi.spyOn(marketData, "getCandles").mockImplementation(async (request) =>
 			corrupt(await getCandles(request)),
 		);
-		await expect(decideAfterDays(0)).rejects.toThrow("Invalid candles");
+		await decideAfterDays(0);
 		expect(store.cycles.size).toBe(0);
+		expect(store.events.at(-1)).toMatchObject({
+			type: "decision-postponed",
+			data: { errors: { "BTC-USDT": "Error: Invalid candles for BTC-USDT" } },
+		});
 	});
 });
 

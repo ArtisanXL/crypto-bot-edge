@@ -41,7 +41,7 @@ describe("the earliest decision time of a trading account", () => {
 		expect(parseExecution({ earliestDecisionMs: 300_000 }).earliestDecisionMs).toBe(300_000);
 	});
 
-	it.each([-1, 0.5, 3_600_000])("cannot be %s", (earliestDecisionMs) => {
+	it.each([-1, 0.5, 2_100_001, 3_600_000])("cannot be %s", (earliestDecisionMs) => {
 		expect(() => parseExecution({ earliestDecisionMs })).toThrow("earliestDecisionMs");
 	});
 });

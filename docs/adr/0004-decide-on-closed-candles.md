@@ -26,7 +26,7 @@ A decision waits for everything that it needs, not only for candles. Until 35 mi
 
 Each tick tries again. Nothing is saved as decided, and one event per decision records why it was postponed first. An instrument that the market data reports as not live is not waited for, because its data will not arrive.
 
-After the 35 minutes, the rules above apply. A missing quote then no longer delays anything: its instrument is not bought, and the others are decided. A failed request for the candles of one instrument counts as a missing candle of that instrument alone.
+After the 35 minutes, the rules above apply. A missing quote then no longer delays anything: its instrument is not bought, and the others are decided. A failed request or an invalid answer for the candles of one instrument counts as a missing candle of that instrument alone.
 
 An account can also set an earliest decision time after the close, so that its fills fall into a known window. Before that time a tick decides nothing, not even an older candle that is still undecided.
 
