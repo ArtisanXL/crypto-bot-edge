@@ -44,10 +44,21 @@ export interface AccountSnapshot {
 	valuations: ReadonlyMap<string, Valuation>;
 }
 
+/**
+ * The order definitely never reached the exchange, and nothing is stored under its client order id,
+ * so submitting it again under the same id is safe.
+ */
+export class OrderNotSentError extends Error {
+	override readonly name = "OrderNotSentError";
+}
+
 /** Trading side of one exchange account. The exchange is the source of truth for all of it. */
 export interface Exchange {
 	getSnapshot(): Promise<AccountSnapshot>;
-	/** Throws only when the outcome is unknown. A definite refusal is a `rejected` report. */
+	/**
+	 * A definite refusal is a `rejected` report. Throws `OrderNotSentError` when the order was
+	 * never sent, and any other error only when the outcome is unknown.
+	 */
 	submitOrder(order: MarketOrder): Promise<OrderReport>;
 	/** Returns null when the exchange does not know the order. */
 	getOrder(instrumentId: string, clientOrderId: string): Promise<OrderReport | null>;

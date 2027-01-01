@@ -75,6 +75,7 @@ export class TradingAccount extends DurableObject<Env> {
 			marketData,
 			store: new SqlPaperStore(ctx.storage),
 			lastPrices: this.#store,
+			quoteFreshness: { clock, maxAgeMs: config.risk.maxQuoteAgeMs },
 			...config.paper,
 		});
 		this.#engine = new AccountEngine({

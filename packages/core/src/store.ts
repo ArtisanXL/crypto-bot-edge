@@ -4,7 +4,7 @@ import type { JsonValue } from "./strategy.ts";
 import type { UniverseRecord } from "./universe.ts";
 
 /**
- * - `planned`: waiting for the risk layer.
+ * - `planned`: waiting for the risk layer, or to be submitted again because it was never sent.
  * - `submitting`: recorded, and possibly sent. `unknown`: sent, but the outcome is unclear.
  * - `blocked`: refused by the risk layer. `rejected`: refused by the exchange.
  * - `expired`: dropped before submission because the decision became outdated.
@@ -121,7 +121,8 @@ export interface CycleSave {
  */
 export interface AccountStore {
 	getKillSwitch(): KillSwitchState;
-	setKillSwitch(state: KillSwitchState): void;
+	/** Saves the state and existing orders that it changes or, when it throws, nothing. */
+	setKillSwitch(state: KillSwitchState, orders?: ReadonlyArray<OrderRecord>): void;
 	getRiskDay(): RiskDay | null;
 	setRiskDay(day: RiskDay): void;
 	getDrawdown(): DrawdownState | null;
@@ -176,8 +177,12 @@ export class MemoryAccountStore implements AccountStore {
 		return structuredClone(this.#killSwitch);
 	}
 
-	setKillSwitch(state: KillSwitchState): void {
-		this.#killSwitch = structuredClone(state);
+	setKillSwitch(state: KillSwitchState, orders: ReadonlyArray<OrderRecord> = []): void {
+		const saved = structuredClone({ state, orders });
+		this.#killSwitch = saved.state;
+		for (const order of saved.orders) {
+			this.orders.set(order.clientOrderId, order);
+		}
 	}
 
 	getRiskDay(): RiskDay | null {

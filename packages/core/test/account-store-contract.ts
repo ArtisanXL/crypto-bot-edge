@@ -114,6 +114,40 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 			expect(await readEvents()).toEqual(events);
 		});
 
+		it("saves the kill switch with the orders it changes, or nothing when one of them fails", async () => {
+			const { access } = await open();
+			const engaged = { engaged: true, reason: "test", changedAt: CREATED_AT };
+			const released = { engaged: false, reason: "test", changedAt: CREATED_AT + 1 };
+			const expired = createOrder("a", { status: "expired", reason: "kill-switch-released" });
+			await access((store) => {
+				store.saveCycle({
+					cycle: createCycle("first"),
+					orders: [createOrder("a"), createOrder("b")],
+				});
+				store.setKillSwitch(engaged);
+			});
+			await access((store) => {
+				const invalid = createOrder("b");
+				Object.assign(invalid, {
+					toJSON: () => {
+						throw new Error("invalid order");
+					},
+				});
+				expect(() => {
+					store.setKillSwitch(released, [expired, invalid]);
+				}).toThrow();
+			});
+			await access((store) => {
+				expect(store.getKillSwitch()).toEqual(engaged);
+				expect(store.getOrdersByStatus(["planned"])).toHaveLength(2);
+				store.setKillSwitch(released, [expired]);
+			});
+			await access((store) => {
+				expect(store.getKillSwitch()).toEqual(released);
+				expect(store.getRecentOrders(2)).toEqual([createOrder("b"), expired]);
+			});
+		});
+
 		it("keeps the drawdown when other risk state changes, until it is cleared", async () => {
 			const { access } = await open();
 			const drawdown: DrawdownState = {

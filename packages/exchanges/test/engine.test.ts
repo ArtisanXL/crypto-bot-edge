@@ -42,6 +42,8 @@ class TestMarketData extends SyntheticMarketData {
 	withoutBid: Array<string> = [];
 	/** Instruments whose quote is one hour old. */
 	withOldQuote: Array<string> = [];
+	/** Number of quote requests that fail from now on. */
+	failingQuoteRequests = 0;
 
 	override async getCandles(request: CandleRequest): Promise<Array<Candle>> {
 		this.requests.push(request);
@@ -52,6 +54,10 @@ class TestMarketData extends SyntheticMarketData {
 	}
 
 	override async getQuotes(instrumentIds: ReadonlyArray<string>): Promise<Array<Quote>> {
+		if (this.failingQuoteRequests > 0) {
+			this.failingQuoteRequests -= 1;
+			throw new Error("quotes unavailable");
+		}
 		const allQuotes = await super.getQuotes(
 			instrumentIds.filter((id) => !this.withoutQuote.includes(id)),
 		);
@@ -89,11 +95,11 @@ class TestExchange extends PaperExchange {
 	partialFill: string | null = null;
 	/** Orders whose outcome the exchange does not tell yet, reported as open. */
 	hidesOutcome = false;
-	onSubmit: () => void = () => {};
+	onSubmit: (order: MarketOrder) => void = () => {};
 
 	override async submitOrder(order: MarketOrder): Promise<OrderReport> {
 		this.submitted.push(order);
-		this.onSubmit();
+		this.onSubmit(order);
 		if (this.failure === "lost-request") {
 			throw new Error("timeout");
 		}
@@ -132,6 +138,7 @@ function setUp(
 	strategyOverrides: Partial<Strategy> = {},
 	risk: TradingAccountConfigInput["risk"] = {},
 	overrides: Partial<Pick<TradingAccountConfigInput, "execution" | "paper">> = {},
+	needsFreshQuotes = false,
 ) {
 	const clock = { time: START, now: () => clock.time };
 	const config = parseTradingAccountConfig({
@@ -155,6 +162,9 @@ function setUp(
 		store: new MemoryPaperStore(),
 		lastPrices: store,
 		...config.paper,
+		...(needsFreshQuotes && {
+			quoteFreshness: { clock, maxAgeMs: config.risk.maxQuoteAgeMs },
+		}),
 	});
 	const strategy = { ...createStrategy(config.strategy), ...strategyOverrides };
 	const createEngine = (changes: Partial<Strategy> = {}) =>
@@ -464,6 +474,111 @@ describe("unknown order outcomes", () => {
 		clock.time += 1000;
 		await createEngine().tick();
 		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+	});
+});
+
+/** The exchange refuses old quotes, as in the bot. Every target has one long model. */
+function setUpBot() {
+	const model = { targets: new Map(Object.entries(WEIGHTS)) };
+	const setup = setUp(
+		{
+			decide: () => ({
+				targets: model.targets,
+				longModelCounts: new Map([...model.targets.keys()].map((id) => [id, 1])),
+				state: null,
+			}),
+		},
+		{},
+		{ execution: { driftBand: "0.2" } },
+		true,
+	);
+	const { clock, exchange, marketData, createEngine } = setup;
+	const failQuotesDuringSubmission = (instrumentId: string) => {
+		exchange.onSubmit = (order) => {
+			marketData.failingQuoteRequests = order.instrumentId === instrumentId ? 1 : 0;
+		};
+	};
+	const tickAfter = async (ms: number) => {
+		clock.time += ms;
+		await createEngine().tick();
+	};
+	const submittedIds = (instrumentId: string) =>
+		exchange.submitted
+			.filter((order) => order.instrumentId === instrumentId)
+			.map(({ clientOrderId }) => clientOrderId);
+	return { ...setup, model, failQuotesDuringSubmission, tickAfter, submittedIds };
+}
+
+describe("an order that was never sent", () => {
+	it("waits alone for its quote and fills once in the next tick, under the same id", async () => {
+		const { exchange, statuses, failQuotesDuringSubmission, tickAfter, submittedIds } = setUpBot();
+		failQuotesDuringSubmission("BTC-USDT");
+		await tickAfter(0);
+		expect(statuses()).toEqual(["planned", "filled", "filled"]);
+
+		exchange.onSubmit = () => {};
+		await tickAfter(300_000);
+		await tickAfter(300_000);
+		expect(statuses()).toEqual(["filled", "filled", "filled"]);
+		const ids = submittedIds("BTC-USDT");
+		expect(ids).toHaveLength(2);
+		expect(new Set(ids).size).toBe(1);
+	});
+
+	it("expires with its plan, and its change trades in the next cycle", async () => {
+		const { store, statuses, exchange, failQuotesDuringSubmission, tickAfter } = setUpBot();
+		failQuotesDuringSubmission("BTC-USDT");
+		await tickAfter(0);
+		await tickAfter(3_600_000);
+		expect(statuses()).toEqual(["planned", "filled", "filled"]);
+		await tickAfter(1);
+		expect(statuses()).toEqual(["expired", "filled", "filled"]);
+		expect(store.getExecutedCounts()).toEqual({ "ETH-USDT": 1, "SOL-USDT": 1 });
+
+		exchange.onSubmit = () => {};
+		await tickAfter(DAY_MS);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 1, "ETH-USDT": 1, "SOL-USDT": 1 });
+	});
+
+	it.each(["withOldQuote", "withoutQuote"] as const)(
+		"does not sell until the quote is fresh (%s)",
+		async (problem) => {
+			const { model, marketData, exchange, statuses, tickAfter } = setUpBot();
+			await tickAfter(0);
+			model.targets = new Map([["SOL-USDT", 0.15]]);
+			marketData[problem] = ["BTC-USDT"];
+			await tickAfter(DAY_MS);
+			expect(statuses().slice(3)).toEqual(["planned", "filled"]);
+			expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual([
+				"BTC-USDT",
+				"SOL-USDT",
+			]);
+
+			marketData[problem] = [];
+			await tickAfter(300_000);
+			expect(statuses().slice(3)).toEqual(["filled", "filled"]);
+			expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["SOL-USDT"]);
+		},
+	);
+
+	it("never fills a waiting flatten order after the release of the kill switch", async () => {
+		const { engine, marketData, exchange, store, tickAfter } = setUpBot();
+		await tickAfter(0);
+		marketData.withoutQuote = ["BTC-USDT"];
+		engine.engageKillSwitch("test");
+		await engine.flatten();
+		const [waiting] = store.getOrdersByStatus(["planned"]);
+		expect(waiting?.instrumentId).toBe("BTC-USDT");
+
+		engine.releaseKillSwitch("test");
+		expect(store.getOrdersByStatus(["planned"])).toEqual([]);
+		expect(store.events.at(-1)).toMatchObject({
+			type: "order-updated",
+			data: { clientOrderId: waiting?.clientOrderId, status: "expired" },
+		});
+		marketData.withoutQuote = [];
+		await tickAfter(300_000);
+		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT"]);
 	});
 });
 

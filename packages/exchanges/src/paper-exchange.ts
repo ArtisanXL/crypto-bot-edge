@@ -1,6 +1,7 @@
 import type {
 	AccountSnapshot,
 	AccountStore,
+	Clock,
 	Exchange,
 	Instrument,
 	MarketData,
@@ -9,7 +10,14 @@ import type {
 	Quote,
 	Valuation,
 } from "@crypto-bot-edge/core";
-import { Decimal, expectedFillPrice, isValidQuote, midPrice } from "@crypto-bot-edge/core";
+import {
+	Decimal,
+	expectedFillPrice,
+	isFreshQuote,
+	isValidQuote,
+	midPrice,
+	OrderNotSentError,
+} from "@crypto-bot-edge/core";
 
 /** Fraction of the last price that a delisted position is settled at. An assumption. */
 export const SETTLEMENT_PRICE_RATE = new Decimal("0.9");
@@ -68,6 +76,12 @@ export interface PaperExchangeOptions {
 	feeRate: Decimal;
 	/** Extra price movement against the order, as a fraction, on top of the spread. */
 	slippageRate: Decimal;
+	/**
+	 * Largest age of a quote that an order fills at, in milliseconds. An order without such a quote
+	 * was never sent. Leave it out only in backtests: quotes then have no age limit, and an order
+	 * without a valid one is rejected for good.
+	 */
+	quoteFreshness?: { clock: Clock; maxAgeMs: number };
 }
 
 function toReport(order: PaperOrder): OrderReport {
@@ -122,19 +136,27 @@ export class PaperExchange implements Exchange {
 	}
 
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {
-		const { marketData, store } = this.#options;
-		const [[instrument], [quote]] = await Promise.all([
-			marketData.getInstruments([order.instrumentId]),
-			marketData.getQuotes([order.instrumentId]),
-		]);
-		const existing = store.getOrder(order.clientOrderId);
-		if (existing) {
-			return toReport(existing);
+		const { store, quoteFreshness } = this.#options;
+		const known = store.getOrder(order.clientOrderId);
+		if (known) {
+			return toReport(known);
 		}
-		if (!instrument || !quote || !isValidQuote(quote)) {
-			return toReport(this.#refuse(order, "no-market-data"));
+		const { instrument, quote } = await this.#loadMarket(order.instrumentId);
+		const submittedMeanwhile = store.getOrder(order.clientOrderId);
+		if (submittedMeanwhile) {
+			return toReport(submittedMeanwhile);
 		}
-		return toReport(this.#fill(order, instrument, quote));
+		const isUsable = (candidate: Quote) =>
+			quoteFreshness
+				? isFreshQuote(candidate, quoteFreshness.clock.now(), quoteFreshness.maxAgeMs)
+				: isValidQuote(candidate);
+		if (instrument && quote && isUsable(quote)) {
+			return toReport(this.#fill(order, instrument, quote));
+		}
+		if (quoteFreshness) {
+			throw new OrderNotSentError(`No fresh market data for ${order.instrumentId}`);
+		}
+		return toReport(this.#refuse(order, "no-market-data"));
 	}
 
 	async getOrder(_instrumentId: string, clientOrderId: string): Promise<OrderReport | null> {
@@ -182,6 +204,23 @@ export class PaperExchange implements Exchange {
 			positions,
 		});
 		return toReport(settled);
+	}
+
+	async #loadMarket(
+		instrumentId: string,
+	): Promise<{ instrument: Instrument | undefined; quote: Quote | undefined }> {
+		const { marketData } = this.#options;
+		try {
+			const [[instrument], [quote]] = await Promise.all([
+				marketData.getInstruments([instrumentId]),
+				marketData.getQuotes([instrumentId]),
+			]);
+			return { instrument, quote };
+		} catch (error) {
+			throw new OrderNotSentError(`No market data for ${instrumentId}: ${String(error)}`, {
+				cause: error,
+			});
+		}
 	}
 
 	#ledger(): PaperLedger {

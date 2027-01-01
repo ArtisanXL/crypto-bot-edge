@@ -18,6 +18,7 @@ import type {
 	StrategyBinding,
 	StrategyStateRecord,
 } from "./store.ts";
+import { OrderNotSentError } from "./exchange.ts";
 import { UNRESOLVED_STATUSES } from "./store.ts";
 import type { JsonValue, Strategy } from "./strategy.ts";
 import { assertValidLongModelCounts, assertValidTargets } from "./strategy.ts";
@@ -95,6 +96,10 @@ async function hashJson(value: JsonValue): Promise<string> {
 /** Deterministic, 32 lowercase hexadecimal characters. */
 export async function createClientOrderId(parts: ReadonlyArray<string>): Promise<string> {
 	return hashJson([...parts]);
+}
+
+function isFlattenOrder(order: OrderRecord): boolean {
+	return order.cycleId.startsWith("flatten:");
 }
 
 /** Gaps are allowed, because an exchange may have no candle for a time without trades. */
@@ -215,14 +220,26 @@ export class AccountEngine {
 		this.#record("kill-switch-engaged", { reason });
 	}
 
-	/** After a breach of the drawdown limit, the next valid reading becomes the new peak. */
+	/**
+	 * After a breach of the drawdown limit, the next valid reading becomes the new peak. Orders of a
+	 * flatten that still wait expire, so that none of them fills later.
+	 */
 	releaseKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
 		if (store.getDrawdown()?.limitHit) {
 			store.setDrawdown(null);
 		}
-		store.setKillSwitch({ engaged: false, reason, changedAt: clock.now() });
+		const expired = store
+			.getOrdersByStatus(["planned"])
+			.filter(isFlattenOrder)
+			.map((order) =>
+				this.#withChanges(order, { status: "expired", reason: "kill-switch-released" }),
+			);
+		store.setKillSwitch({ engaged: false, reason, changedAt: clock.now() }, expired);
 		this.#record("kill-switch-released", { reason });
+		for (const order of expired) {
+			this.#recordOrderUpdate(order);
+		}
 	}
 
 	/**
@@ -597,7 +614,7 @@ export class AccountEngine {
 		const { config, store, clock, exchange } = this.#deps;
 		for (const order of store.getOrdersByStatus(["planned"])) {
 			const isOutdated = clock.now() - order.createdAt > config.execution.planTtlMs;
-			if (isOutdated && !order.cycleId.startsWith("flatten:")) {
+			if (isOutdated && !isFlattenOrder(order)) {
 				this.#updateOrder(order, { status: "expired", reason: "plan-ttl" });
 				continue;
 			}
@@ -639,7 +656,10 @@ export class AccountEngine {
 				});
 				this.#applyReport(submitting, report);
 			} catch (error) {
-				this.#updateOrder(submitting, { status: "unknown", reason: String(error) });
+				this.#updateOrder(submitting, {
+					status: error instanceof OrderNotSentError ? "planned" : "unknown",
+					reason: String(error),
+				});
 			}
 		}
 	}
