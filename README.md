@@ -165,11 +165,12 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
 | `maxDrawdown` | 20% | Fall in equity from its peak that engages the kill switch until the owner releases it. A higher value is refused. |
 | `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order, or that any order fills at on paper |
+| `maxSpread` | No limit | Largest gap between the buying and selling price, as a share of their middle. Above it, a price backs no opening order and values no position, but a sale still fills at it. |
 | `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
 
 An account with the trend basket strategy (`trend-basket`) must set `maxUnpricedWeight` to 20%, `minTradeWeight` to 0 and `driftBand` to 20%. Any other value, defaults included, is refused.
 
-A position without a fresh price counts toward the limits at its last stored price, however old that price is. Without a stored price, it stops all opening orders. An order that opens a position always needs a fresh price of its own.
+A position without a fresh price counts toward the limits at its last stored price, however old that price is. Without a stored price, it stops all opening orders. An order that opens a position always needs a fresh price of its own. With `maxSpread` set, a price above that spread counts as not fresh in all of these rules.
 
 The drawdown limit needs two checks in a row at or below it, and the peak rises only to a level that two checks in a row reached, so one bad price changes neither. The peak does not rise while a position has no fresh price. The status shows the peak and whether the limit was hit. A backtest records the first breach as `drawdownLimitHitAt` and trades on.
 

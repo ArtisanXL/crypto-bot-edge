@@ -48,6 +48,8 @@ export const tradingAccountConfigSchema = z
 			maxDrawdown: decimalBetween(0.0001, 0.2).prefault("0.2"),
 			maxQuoteAgeMs: z.int().positive().default(30_000),
 			maxUnpricedWeight: decimalBetween(0, 1).prefault("0"),
+			/** Left out means no limit. */
+			maxSpread: decimalBetween(0.0001, 1).optional(),
 		}),
 		execution: z
 			.strictObject({

@@ -1,7 +1,7 @@
 import { Decimal, ZERO } from "./decimal.ts";
 import type { AccountSnapshot, OrderSide } from "./exchange.ts";
 import type { Instrument, Quote } from "./market.ts";
-import { isFreshQuote, midPrice } from "./market.ts";
+import { isFreshQuote, isWithinMaxSpread, midPrice } from "./market.ts";
 
 export interface RiskLimits {
 	/** Largest absolute position value per instrument, as a fraction of equity. */
@@ -19,6 +19,11 @@ export interface RiskLimits {
 	 * Above it, every opening order is refused.
 	 */
 	maxUnpricedWeight: Decimal;
+	/**
+	 * Largest spread of a quote that may back an opening order or value a position, as a fraction
+	 * of the mid price. A quote above it counts as no fresh quote here. Left out means no limit.
+	 */
+	maxSpread?: Decimal | undefined;
 }
 
 export interface RiskContext {
@@ -58,7 +63,12 @@ function reject(reason: RiskRejection): RiskVerdict {
 }
 
 function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
-	return quote !== undefined && isFreshQuote(quote, context.now, context.limits.maxQuoteAgeMs);
+	const { maxQuoteAgeMs, maxSpread } = context.limits;
+	return (
+		quote !== undefined &&
+		isFreshQuote(quote, context.now, maxQuoteAgeMs) &&
+		isWithinMaxSpread(quote, maxSpread)
+	);
 }
 
 /**

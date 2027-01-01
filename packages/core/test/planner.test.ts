@@ -16,6 +16,11 @@ interface PlanOverrides {
 	pending?: boolean;
 	price?: string;
 	slippageRate?: string;
+	minQuantity?: string;
+}
+
+function withMinQuantity(base: Instrument, minQuantity: string | undefined): Instrument {
+	return minQuantity === undefined ? base : { ...base, minQuantity: new Decimal(minQuantity) };
 }
 
 function quote(instrumentId: string, price: number | string): Quote {
@@ -31,7 +36,7 @@ function createPlan(target: number, position: string, overrides: PlanOverrides =
 			valuations: new Map(),
 			positions: new Map(position === "0" ? [] : [["BTC", new Decimal(position)]]),
 		},
-		instruments: new Map([["BTC", instrument]]),
+		instruments: new Map([["BTC", withMinQuantity(instrument, overrides.minQuantity)]]),
 		prices: new Map([["BTC", new Decimal(overrides.price ?? 300)]]),
 		quotes: new Map([["BTC", quote("BTC", overrides.price ?? 300)]]),
 		executable: new Set(["BTC"]),
@@ -56,8 +61,11 @@ function reachesTarget(target: number, position: string) {
 }
 
 /** Plans one instrument at a price of 1, so that quantities are also values. The minimum is 5. */
-function planAtPriceOne(target: string, position: string) {
-	const result = createPlan(Number(target) / 1000, position, { price: "1" });
+function planAtPriceOne(target: string, position: string, minQuantity?: string) {
+	const result = createPlan(Number(target) / 1000, position, {
+		price: "1",
+		...(minQuantity !== undefined && { minQuantity }),
+	});
 	return {
 		trades: result.trades.map(
 			(trade) => `${trade.side} ${trade.quantity}${trade.reduceOnly ? " reduce" : ""}`,
@@ -114,6 +122,8 @@ interface ShortCashInput {
 	feeRate?: string;
 	slippageRate?: string;
 	cashBuffer?: string;
+	/** Smallest quantity by instrument id. */
+	minQuantities?: Record<string, string>;
 }
 
 /** Plans for an account with an equity of 1,000 and little cash. */
@@ -128,7 +138,9 @@ function planShortOfCash(input: ShortCashInput) {
 			valuations: new Map(),
 			positions: new Map(positions.map(([id, quantity]) => [id, new Decimal(quantity)])),
 		},
-		instruments: new Map(ids.map((id) => [id, { ...instrument, id }])),
+		instruments: new Map(
+			ids.map((id) => [id, withMinQuantity({ ...instrument, id }, input.minQuantities?.[id])]),
+		),
 		prices: new Map(ids.map((id) => [id, new Decimal(1)])),
 		quotes: new Map(ids.map((id) => [id, quote(id, 1)])),
 		executable: new Set(input.executable ?? ids),
@@ -252,6 +264,40 @@ describe("planTrades", () => {
 		expect(plan(0, "5.5", costs)).toEqual([]);
 		expect(plan(0, "5.6", costs)).toEqual(["sell 5.6 reduce"]);
 		expect(plan(0.0055, "20", costs)).toEqual(["sell 20 reduce"]);
+	});
+});
+
+describe("a minimum quantity", () => {
+	it("keeps a trade from the plan that is above the minimum value", () => {
+		expect(planAtPriceOne("7.999", "0", "8").trades).toEqual([]);
+		expect(belowMinimum(7.999, "0", { minQuantity: "8" })).toEqual(["BTC"]);
+		expect(planAtPriceOne("8", "0", "8").trades).toEqual(["buy 8"]);
+		expect(planAtPriceOne("20", "27.999", "8").trades).toEqual([]);
+	});
+
+	it("does not replace the minimum value", () => {
+		expect(planAtPriceOne("4.999", "0", "1").trades).toEqual([]);
+	});
+
+	it("makes a smaller position without a target dust", () => {
+		expect(planAtPriceOne("0", "7.999", "8")).toEqual({ trades: [], dust: ["BTC"] });
+		expect(planAtPriceOne("0", "8", "8")).toEqual({ trades: ["sell 8 reduce"], dust: [] });
+	});
+
+	it("closes a position fully when a reduction would leave less than it", () => {
+		expect(planAtPriceOne("7.999", "20", "8").trades).toEqual(["sell 20 reduce"]);
+		expect(planAtPriceOne("8", "20", "8").trades).toEqual(["sell 12 reduce"]);
+	});
+
+	it("drops a buy that falls below it when cash is short, and rescales the rest", () => {
+		const input = { cash: "50", targets: { A: 60, B: 40 } };
+		expect(planShortOfCash({ ...input, minQuantities: { B: "20" } })).toEqual([
+			"A buy 30 short",
+			"B buy 20 short",
+		]);
+		expect(planShortOfCash({ ...input, minQuantities: { B: "20.001" } })).toEqual([
+			"A buy 50 short",
+		]);
 	});
 });
 

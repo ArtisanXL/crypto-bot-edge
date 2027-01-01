@@ -84,6 +84,7 @@ export class TradingAccount extends DurableObject<Env> {
 			lastPrices: this.#store,
 			isOpeningAllowed: () => !this.#store.getKillSwitch().engaged,
 			quoteFreshness: { clock, maxAgeMs: config.risk.maxQuoteAgeMs },
+			maxSpread: config.risk.maxSpread,
 			...config.paper,
 		});
 		this.#engine = new AccountEngine({

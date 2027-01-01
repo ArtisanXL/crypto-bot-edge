@@ -6,9 +6,10 @@ import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
 
 function createExchange(
 	marketType: Instrument["marketType"] = "spot",
-	options: Pick<PaperExchangeOptions, "quoteFreshness"> = {},
+	options: Pick<PaperExchangeOptions, "quoteFreshness" | "maxSpread"> = {},
+	minQuantity?: string,
 ) {
-	const market = { hasQuotes: true, bid: "99", isDown: false, isOpeningAllowed: true };
+	const market = { hasQuotes: true, bid: "99", ask: "101", isDown: false, isOpeningAllowed: true };
 	const lastPrices: LastPrices = {};
 	const marketData: MarketData = {
 		getInstruments: async (ids) =>
@@ -18,6 +19,7 @@ function createExchange(
 				tickSize: new Decimal("0.5"),
 				lotSize: new Decimal("0.01"),
 				minNotional: new Decimal(10),
+				...(minQuantity !== undefined && { minQuantity: new Decimal(minQuantity) }),
 			})),
 		getCandles: async () => [],
 		getQuotes: async (ids) => {
@@ -27,7 +29,7 @@ function createExchange(
 			return (market.hasQuotes ? ids : []).map((instrumentId) => ({
 				instrumentId,
 				bid: new Decimal(market.bid),
-				ask: new Decimal(101),
+				ask: new Decimal(market.ask),
 				timestamp: 0,
 			}));
 		},
@@ -96,6 +98,17 @@ describe("PaperExchange", () => {
 		expect((await exchange.getSnapshot()).cash.toString()).toBe("1000");
 	});
 
+	it("rejects an order below the minimum quantity, and fills one at exactly that", async () => {
+		const { exchange, submit } = createExchange("spot", {}, "2");
+		expect(await submit("buy", "1.99")).toMatchObject({
+			status: "rejected",
+			reason: "below-min-quantity",
+		});
+		expect((await exchange.getSnapshot()).cash.toString()).toBe("1000");
+		expect(await submit("buy", "2")).toMatchObject({ status: "filled" });
+		expect(await submit("sell", "1.99")).toMatchObject({ reason: "below-min-quantity" });
+	});
+
 	it("rejects an opening order when opening is stopped while prices load, but still sells", async () => {
 		const { exchange, submit, market } = createExchange();
 		await submit("buy", "2");
@@ -160,6 +173,26 @@ describe("PaperExchange", () => {
 		market.bid = "102";
 		expect(await submit("sell", "2")).toMatchObject({ reason: "no-market-data" });
 		expect((await exchange.getSnapshot()).equity.toString()).toBe("976.797");
+	});
+
+	it("uses a quote at exactly the maximum spread, and above it only sells", async () => {
+		const clock = { now: () => 0 };
+		const { exchange, submit, market, lastPrices } = createExchange("spot", {
+			maxSpread: new Decimal("0.02"),
+			quoteFreshness: { clock, maxAgeMs: 30_000 },
+		});
+		expect(await submit("buy", "2")).toMatchObject({ status: "filled" });
+		lastPrices["X"] = { price: "90", timestamp: 0 };
+		expect((await exchange.getSnapshot()).valuations.get("X")).toMatchObject({ hasQuote: true });
+
+		market.ask = "101.01";
+		await expect(submit("buy", "1", "wide")).rejects.toThrow(OrderNotSentError);
+		expect(await exchange.getOrder("X", "wide")).toBeNull();
+		const { valuations } = await exchange.getSnapshot();
+		expect(valuations.get("X")).toEqual({ price: new Decimal(90), hasQuote: false });
+		const sale = await submit("sell", "2");
+		expect(sale).toMatchObject({ status: "filled" });
+		expect(sale.averagePrice?.toString()).toBe("98.5");
 	});
 
 	it("settles a position once at 0.9 times its last price, also below the minimum", async () => {

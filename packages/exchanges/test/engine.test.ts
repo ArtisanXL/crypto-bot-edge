@@ -35,6 +35,8 @@ class TestMarketData extends SyntheticMarketData {
 	/** Replaces bid and ask of every instrument. */
 	fixedPrice: number | null = null;
 	quoteDelayMs = 0;
+	/** Replaces bid and ask of single instruments. */
+	fixedQuotes: Record<string, [bid: string, ask: string]> = {};
 	/** Instruments whose newest candle has not arrived. */
 	withoutCandle: Array<string> = [];
 	/** Open time of the first candle by instrument id. Others have an endless history. */
@@ -77,11 +79,16 @@ class TestMarketData extends SyntheticMarketData {
 		const allQuotes = await super.getQuotes(
 			instrumentIds.filter((id) => !this.withoutQuote.includes(id)),
 		);
-		const quotes = allQuotes.map((quote) =>
-			this.withOldQuote.includes(quote.instrumentId)
-				? { ...quote, timestamp: quote.timestamp - 3_600_000 }
-				: quote,
-		);
+		const quotes = allQuotes
+			.map((quote) =>
+				this.withOldQuote.includes(quote.instrumentId)
+					? { ...quote, timestamp: quote.timestamp - 3_600_000 }
+					: quote,
+			)
+			.map((quote) => {
+				const [bid, ask] = this.fixedQuotes[quote.instrumentId] ?? [quote.bid, quote.ask];
+				return { ...quote, bid: new Decimal(bid), ask: new Decimal(ask) };
+			});
 		if (this.fixedPrice !== null) {
 			const price = new Decimal(this.fixedPrice);
 			return quotes.map((quote) => ({
@@ -181,6 +188,7 @@ function setUp(
 		...(needsFreshQuotes && {
 			quoteFreshness: { clock, maxAgeMs: config.risk.maxQuoteAgeMs },
 		}),
+		maxSpread: config.risk.maxSpread,
 	});
 	const strategy = { ...createStrategy(config.strategy), ...strategyOverrides };
 	const createEngine = (changes: Partial<Strategy> = {}) =>
@@ -498,7 +506,7 @@ describe("unknown order outcomes", () => {
 });
 
 /** The exchange refuses old quotes, as in the bot. Every target has one long model. */
-function setUpBot() {
+function setUpBot(risk: TradingAccountConfigInput["risk"] = {}) {
 	const model = { targets: new Map(Object.entries(WEIGHTS)) };
 	const setup = setUp(
 		{
@@ -508,7 +516,7 @@ function setUpBot() {
 				state: null,
 			}),
 		},
-		{},
+		risk,
 		{ execution: { driftBand: "0.2" } },
 		true,
 	);
@@ -1181,6 +1189,125 @@ describe("a missing quote", () => {
 	});
 });
 
+describe("a quote above the maximum spread", () => {
+	const SOL = "SOL-USDT";
+	const AT_LIMIT: [string, string] = ["99", "101"];
+	const WIDE: [string, string] = ["99", "101.01"];
+	const risk = { maxSpread: "0.02", maxUnpricedWeight: "1" };
+
+	/** Holds SOL, bought at a spread of exactly 2%. */
+	async function setUpHoldingSol() {
+		const setup = setUpBot(risk);
+		const { model, marketData, tickAfter } = setup;
+		model.targets = new Map([[SOL, 0.15]]);
+		marketData.fixedQuotes = { [SOL]: AT_LIMIT };
+		await tickAfter(0);
+		const held = async () => [...(await setup.exchange.getSnapshot()).positions.keys()];
+		return { ...setup, held };
+	}
+
+	it("postpones a decision until 00:35, and then leaves the buy pending for the next cycle", async () => {
+		const { model, marketData, store, statuses, tickAfter } = setUpBot(risk);
+		model.targets = new Map([
+			["BTC-USDT", 0.15],
+			[SOL, 0.15],
+		]);
+		marketData.fixedQuotes = { [SOL]: WIDE };
+		await tickAfter(0);
+		await tickAfter(WAIT_MS - 1);
+		expect(store.cycles.size).toBe(0);
+		expect(store.events.find(({ type }) => type === "decision-postponed")?.data).toMatchObject({
+			withoutFreshQuote: [SOL],
+		});
+
+		await tickAfter(1);
+		expect(statuses()).toEqual(["filled"]);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 1 });
+
+		marketData.fixedQuotes = { [SOL]: AT_LIMIT };
+		await tickAfter(DAY_MS);
+		expect(statuses()).toEqual(["filled", "filled"]);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 1, [SOL]: 1 });
+	});
+
+	it("holds back a planned buy until the spread is at the limit again", async () => {
+		const { model, marketData, exchange, statuses, tickAfter } = setUpBot(risk);
+		model.targets = new Map([
+			["BTC-USDT", 0.15],
+			[SOL, 0.15],
+		]);
+		marketData.fixedQuotes = { [SOL]: AT_LIMIT };
+		exchange.onSubmit = () => {
+			marketData.fixedQuotes = { [SOL]: WIDE };
+		};
+		await tickAfter(0);
+		expect(statuses()).toEqual(["filled", "planned"]);
+
+		exchange.onSubmit = () => {};
+		marketData.fixedQuotes = { [SOL]: AT_LIMIT };
+		await tickAfter(300_000);
+		expect(statuses()).toEqual(["filled", "filled"]);
+	});
+
+	it("keeps the position at its last price, also for the drawdown limit", async () => {
+		const { marketData, exchange, store, tickAfter } = await setUpHoldingSol();
+		const lastPrice = store.getLastPrices()[SOL];
+		expect(lastPrice?.price).toBe("100");
+		const { equity } = await exchange.getSnapshot();
+
+		marketData.fixedQuotes = { [SOL]: ["10", "190"] };
+		await tickAfter(300_000);
+		marketData.fixedQuotes = { [SOL]: ["10", "20"] };
+		await tickAfter(300_000);
+		expect((await exchange.getSnapshot()).equity.toString()).toBe(equity.toString());
+		expect(store.getLastPrices()[SOL]).toEqual(lastPrice);
+		expect(store.getDrawdown()).toMatchObject({
+			lastEquity: equity.toString(),
+			lastFullyPriced: false,
+			quotedPrices: { [SOL]: ["100", "100"] },
+		});
+	});
+
+	it("still fills a sale and a flatten", async () => {
+		const exit = await setUpHoldingSol();
+		exit.model.targets = new Map();
+		exit.marketData.fixedQuotes = { [SOL]: WIDE };
+		await exit.tickAfter(DAY_MS + WAIT_MS);
+		expect(await exit.held()).toEqual([]);
+
+		const flatten = await setUpHoldingSol();
+		flatten.marketData.fixedQuotes = { [SOL]: WIDE };
+		flatten.engine.engageKillSwitch("test");
+		await flatten.engine.flatten();
+		expect(await flatten.held()).toEqual([]);
+	});
+
+	it.each<[string, (marketData: TestMarketData) => void]>([
+		["old", (marketData) => (marketData.withOldQuote = [SOL])],
+		["crossed", (marketData) => (marketData.fixedQuotes = { [SOL]: ["101", "99"] })],
+	])("does not let a sale fill when it is %s", async (_name, breakQuote) => {
+		const { model, marketData, held, tickAfter } = await setUpHoldingSol();
+		model.targets = new Map();
+		marketData.fixedQuotes = { [SOL]: WIDE };
+		breakQuote(marketData);
+		await tickAfter(DAY_MS + WAIT_MS);
+		expect(await held()).toEqual([SOL]);
+	});
+
+	it("counts the proceeds of a sale at it as cash for other buys", async () => {
+		const setup = setUpShortOfCash({ feeRate: "0", slippageRate: "0" }, "0.02");
+		const { decideNextDay, marketData, exchange, clock } = setup;
+		clock.time += WAIT_MS;
+		await decideNextDay({ [SOL]: 1 });
+		marketData.fixedPrice = null;
+		marketData.fixedQuotes = { [SOL]: ["98", "102"], "ETH-USDT": ["100", "100"] };
+		await decideNextDay({ "ETH-USDT": 1 });
+		const { cash, positions } = await exchange.getSnapshot();
+		expect([...positions].map(([id, quantity]) => `${id} ${quantity}`)).toEqual(["ETH-USDT 0.98"]);
+		expect(cash.toString()).toBe("0");
+	});
+});
+
 async function openWhileUnpriced(
 	maxUnpricedWeight: string | undefined,
 	breakQuote: (marketData: TestMarketData) => void,
@@ -1500,7 +1627,10 @@ describe("a position near the exchange minimum", () => {
 });
 
 /** Starts with 100 of cash and three coins, at a price of 100 and with a minimum of 1. */
-function setUpShortOfCash(costs = { feeRate: "0.001", slippageRate: "0.0005" }) {
+function setUpShortOfCash(
+	costs = { feeRate: "0.001", slippageRate: "0.0005" },
+	maxSpread?: string,
+) {
 	const model = { targets: {}, counts: {} };
 	const setup = setUp(
 		{
@@ -1510,7 +1640,11 @@ function setUpShortOfCash(costs = { feeRate: "0.001", slippageRate: "0.0005" }) 
 				state: null,
 			}),
 		},
-		{ maxPositionWeight: "1", maxUnpricedWeight: "1" },
+		{
+			maxPositionWeight: "1",
+			maxUnpricedWeight: "1",
+			...(maxSpread !== undefined && { maxSpread }),
+		},
 		{
 			execution: { cashBuffer: "0", minTradeWeight: "0", driftBand: "0.2" },
 			paper: { initialCash: "100", ...costs },

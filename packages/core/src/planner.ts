@@ -1,7 +1,7 @@
 import { Decimal, roundDownToStep, ZERO } from "./decimal.ts";
 import type { AccountSnapshot, OrderSide } from "./exchange.ts";
 import type { Instrument, Quote } from "./market.ts";
-import { expectedFillPrice } from "./market.ts";
+import { expectedFillPrice, isWithinMaxSpread } from "./market.ts";
 
 export interface PlannedTrade {
 	instrumentId: string;
@@ -33,6 +33,11 @@ export interface PlanInput {
 	prices: ReadonlyMap<string, Decimal>;
 	/** Valid quotes by instrument id. An instrument without one gets no opening trade. */
 	quotes: ReadonlyMap<string, Quote>;
+	/**
+	 * Largest spread of a quote that backs an opening trade, as a fraction of the mid price. Left
+	 * out means no limit.
+	 */
+	maxSpread?: Decimal | undefined;
 	/** Instruments that can trade right now. Only their sales count as available cash. */
 	executable: ReadonlySet<string>;
 	/** Expected fee, as a fraction of traded value. */
@@ -67,20 +72,25 @@ function getInstrument({ instruments }: PlanInput, instrumentId: string): Instru
 
 /**
  * Whether the exchange would refuse a trade of this size. A buy is valued at the mid price, and a
- * sale at its expected fill price while there is a quote. Without any price, only the lot counts.
+ * sale at its expected fill price while there is a quote. Without any price, only the lot and the
+ * minimum quantity count.
  */
 function isBelowMinimum(
 	trade: Pick<PlannedTrade, "instrumentId" | "side" | "quantity">,
 	input: PlanInput,
 ): boolean {
 	const { instrumentId, side, quantity } = trade;
-	const { lotSize, minNotional, tickSize } = getInstrument(input, instrumentId);
+	const { lotSize, minNotional, minQuantity = ZERO, tickSize } = getInstrument(input, instrumentId);
 	const quote = input.quotes.get(instrumentId);
 	const price =
 		side === "sell" && quote
 			? expectedFillPrice(quote, side, input.slippageRate, tickSize)
 			: input.prices.get(instrumentId);
-	return quantity.lt(lotSize) || (price?.times(quantity).lt(minNotional) ?? false);
+	return (
+		quantity.lt(lotSize) ||
+		quantity.lt(minQuantity) ||
+		(price?.times(quantity).lt(minNotional) ?? false)
+	);
 }
 
 /** Cash gained by a trade after its fee, negative for a buy. Zero without a quote. */
@@ -208,7 +218,8 @@ export function planTrades(input: PlanInput): TradePlan {
 				belowMinimum.add(instrumentId);
 				return;
 			}
-			if (!reduceOnly && !input.quotes.has(instrumentId)) {
+			const quote = input.quotes.get(instrumentId);
+			if (!reduceOnly && !(quote && isWithinMaxSpread(quote, input.maxSpread))) {
 				return;
 			}
 			const leavesTooLittle = reduceOnly && isTooSmallToClose(position.abs().minus(rounded));

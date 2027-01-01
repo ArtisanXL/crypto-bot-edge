@@ -23,6 +23,29 @@ describe("the drawdown limit of a trading account", () => {
 	});
 });
 
+const parseRisk = (risk: { maxSpread?: string }) =>
+	parseTradingAccountConfig({
+		id: "test",
+		mode: "paper",
+		strategy: { kind: "fixed-weight", interval: "1d", weights: { "BTC-USDT": 0.1 } },
+		risk,
+		execution: {},
+		paper: { initialCash: "100", feeRate: "0", slippageRate: "0" },
+	}).risk;
+
+describe("the maximum spread of a trading account", () => {
+	it("is absent from the parsed configuration when it is not set", () => {
+		expect(JSON.stringify(parseRisk({}))).toBe(
+			'{"maxPositionWeight":"0.2","maxGrossExposure":"1","maxDailyLoss":"0.03","maxDrawdown":"0.2","maxQuoteAgeMs":30000,"maxUnpricedWeight":"0"}',
+		);
+		expect(parseRisk({ maxSpread: "0.02" }).maxSpread?.toString()).toBe("0.02");
+	});
+
+	it.each(["0", "1.01"])("cannot be %s", (maxSpread) => {
+		expect(() => parseRisk({ maxSpread })).toThrow("Expected a value");
+	});
+});
+
 const parseExecution = (execution: { earliestDecisionMs?: number }) =>
 	parseTradingAccountConfig({
 		id: "test",

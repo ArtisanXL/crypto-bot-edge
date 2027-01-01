@@ -66,6 +66,16 @@ function check(
 	return verdict.approved ? "approved" : verdict.reason;
 }
 
+/** SPOT has a bid of 99 and this ask. The maximum spread is 2%. */
+function atSpread(ask: string, positions: Record<string, number> = {}): RiskContext {
+	const base = context(positions);
+	return {
+		...base,
+		limits: { ...base.limits, maxSpread: new Decimal("0.02") },
+		quotes: new Map([["SPOT", { ...quote("SPOT"), bid: new Decimal(99), ask: new Decimal(ask) }]]),
+	};
+}
+
 const EVERYTHING_BLOCKED = {
 	killSwitchEngaged: true,
 	dailyLossLimitHit: true,
@@ -103,6 +113,12 @@ describe("evaluateOrder", () => {
 		["stale-quote", { quotes: new Map<string, Quote>() }],
 	])("blocks opening orders on %s", (reason, overrides) => {
 		expect(check("buy", 1, context({}, overrides))).toBe(reason);
+	});
+
+	it("refuses an opening order at a quote above the maximum spread, and allows a reducing one", () => {
+		expect(check("buy", 1, atSpread("101"))).toBe("approved");
+		expect(check("buy", 1, atSpread("101.01"))).toBe("stale-quote");
+		expect(check("sell", 1, atSpread("101.01", { SPOT: 1 }))).toBe("approved");
 	});
 
 	it("always allows reducing orders", () => {

@@ -16,6 +16,7 @@ import {
 	expectedFillPrice,
 	isFreshQuote,
 	isValidQuote,
+	isWithinMaxSpread,
 	midPrice,
 	OrderNotSentError,
 } from "@crypto-bot-edge/core";
@@ -70,7 +71,7 @@ export class MemoryPaperStore implements PaperStore {
 export interface PaperExchangeOptions {
 	marketData: MarketData;
 	store: PaperStore;
-	/** Values positions that have no valid quote. */
+	/** Values positions that have no valid quote within the maximum spread. */
 	lastPrices: Pick<AccountStore, "getLastPrices">;
 	initialCash: Decimal;
 	/** Taker fee as a fraction of filled value. */
@@ -88,6 +89,11 @@ export interface PaperExchangeOptions {
 	 * without a valid one is rejected for good.
 	 */
 	quoteFreshness?: { clock: Clock; maxAgeMs: number };
+	/**
+	 * Largest spread of a quote that fills a buy or values a position, as a fraction of the mid
+	 * price. A sale fills at any spread. Left out means no limit.
+	 */
+	maxSpread?: Decimal | undefined;
 }
 
 /** The account as stored, valued at last prices. */
@@ -122,12 +128,14 @@ export class PaperExchange implements Exchange {
 		this.#options = options;
 	}
 
-	/** Throws when a position has neither a valid quote nor a last price. */
+	/** Throws when a position has neither a valid quote within the maximum spread nor a last price. */
 	async getSnapshot(): Promise<AccountSnapshot> {
-		const { marketData, lastPrices } = this.#options;
+		const { marketData, lastPrices, maxSpread } = this.#options;
 		const quotes = await marketData.getQuotes(Object.keys(this.#ledger().positions));
 		const quotedPrices = new Map(
-			quotes.filter(isValidQuote).map((quote) => [quote.instrumentId, midPrice(quote)]),
+			quotes
+				.filter((quote) => isValidQuote(quote) && isWithinMaxSpread(quote, maxSpread))
+				.map((quote) => [quote.instrumentId, midPrice(quote)]),
 		);
 		const storedPrices = lastPrices.getLastPrices();
 		const { cash, positions } = this.#ledger();
@@ -168,7 +176,7 @@ export class PaperExchange implements Exchange {
 	}
 
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {
-		const { store, quoteFreshness, isOpeningAllowed = () => true } = this.#options;
+		const { store, quoteFreshness, maxSpread, isOpeningAllowed = () => true } = this.#options;
 		const known = store.getOrder(order.clientOrderId);
 		if (known) {
 			return toReport(known);
@@ -182,9 +190,10 @@ export class PaperExchange implements Exchange {
 			return toReport(this.#refuse(order, "opening-not-allowed"));
 		}
 		const isUsable = (candidate: Quote) =>
-			quoteFreshness
+			(quoteFreshness
 				? isFreshQuote(candidate, quoteFreshness.clock.now(), quoteFreshness.maxAgeMs)
-				: isValidQuote(candidate);
+				: isValidQuote(candidate)) &&
+			(order.side === "sell" || isWithinMaxSpread(candidate, maxSpread));
 		if (instrument && quote && isUsable(quote)) {
 			return toReport(this.#fill(order, instrument, quote));
 		}
@@ -296,6 +305,9 @@ export class PaperExchange implements Exchange {
 		}
 		if (order.quantity.lte(0) || !order.quantity.mod(instrument.lotSize).isZero()) {
 			return this.#refuse(order, "invalid-lot-size");
+		}
+		if (order.quantity.lt(instrument.minQuantity ?? 0)) {
+			return this.#refuse(order, "below-min-quantity");
 		}
 		if (value.lt(instrument.minNotional)) {
 			return this.#refuse(order, "below-min-notional");

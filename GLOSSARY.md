@@ -118,6 +118,10 @@ _Avoid_: Daily loss limit, stop loss
 The largest share of equity that may sit in positions without a fresh quote before every opening order is refused.
 _Avoid_: Stale limit
 
+**Maximum spread**:
+The widest gap between bid and ask, as a fraction of the mid price, at which a quote may back an opening order or value a position. Sales still fill above it. An account without the setting has no such limit.
+_Avoid_: Slippage limit
+
 **Kill switch**:
 A state that cancels and blocks opening orders. The owner or the drawdown limit engages it, and only the owner releases it. Positions and protective stops stay in place.
 _Avoid_: Emergency stop, pause
