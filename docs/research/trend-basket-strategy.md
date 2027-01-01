@@ -2,6 +2,8 @@
 
 Research date: 2026-12-31. Items marked **(ours)** are inferences or design proposals, not findings from a source.
 
+**Result.** The registered backtest ran on 2027-01-01. See [Trend basket backtest](trend-basket-backtest.md).
+
 **Correction.** The first version of this note read "trend bucket" as sorting trend strength into discrete buckets. The owner meant a *trend basket*: one long-only trend rule applied to a basket of coins. This version replaces the specification, baselines and backtest plan.
 
 ## 1. Answer
