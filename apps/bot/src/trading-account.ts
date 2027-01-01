@@ -83,6 +83,7 @@ export class TradingAccount extends DurableObject<Env> {
 			store: new SqlPaperStore(ctx.storage),
 			lastPrices: this.#store,
 			isOpeningAllowed: () => !this.#store.getKillSwitch().engaged,
+			quoteFreshness: { clock, maxAgeMs: config.risk.maxQuoteAgeMs },
 			...config.paper,
 		});
 		this.#engine = new AccountEngine({

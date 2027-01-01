@@ -123,6 +123,8 @@ The summary shows the SHA-256 of the dataset and what to review before any resul
 - The registration is the committed one, and the period is the registered one.
 - The SHA-256 of the dataset is the one in `apps/backtest/registrations/trend-basket-dataset.json`, which must be for the same registration and period. Until that file is committed, every real dataset is refused.
 
+The registered run was made on 2027-01-01. [The result note](docs/research/trend-basket-backtest.md) has its outcome, the full report and the rules for a rerun.
+
 ## Run the Worker locally
 
 1. Copy `apps/bot/.dev.vars.example` to `apps/bot/.dev.vars` and replace the value with a random token of at least 32 characters, for example from `openssl rand -hex 32`. Shorter tokens are refused.
@@ -149,7 +151,7 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 | `GET /accounts` | List trading account ids |
 | `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders. Reads only stored data, so it answers without market data. `lastPrices` shows the price behind each position, its time and its age, and `equity` uses these prices. It is `null` when a position has no last price. |
 | `POST /accounts/:id/engage-kill-switch` | Block opening orders, and cancel open ones right afterwards. Answers as soon as the block is stored, also while the bot is busy. Positions stay open. |
-| `POST /accounts/:id/release-kill-switch` | Allow opening orders again, once those from before the stop are canceled. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
+| `POST /accounts/:id/release-kill-switch` | Allow opening orders again, once those from before the stop are canceled, and cancel what a flatten has not sold yet. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
 | `POST /accounts/:id/flatten` | Engage the kill switch and close every position |
 
 ## Risk limits
@@ -162,7 +164,7 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxGrossExposure` | 100% | Largest sum of all positions, so no leverage |
 | `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
 | `maxDrawdown` | 20% | Fall in equity from its peak that engages the kill switch until the owner releases it. A higher value is refused. |
-| `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
+| `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order, or that any order fills at on paper |
 | `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
 
 An account with the trend basket strategy (`trend-basket`) must set `maxUnpricedWeight` to 20%, `minTradeWeight` to 0 and `driftBand` to 20%. Any other value, defaults included, is refused.
@@ -171,7 +173,7 @@ A position without a fresh price counts toward the limits at its last stored pri
 
 The drawdown limit needs two checks in a row at or below it, and the peak rises only to a level that two checks in a row reached, so one bad price changes neither. The peak does not rise while a position has no fresh price. The status shows the peak and whether the limit was hit. A backtest records the first breach as `drawdownLimitHitAt` and trades on.
 
-A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position.
+A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position. On paper they still wait for a fresh price, because nobody could trade at an old one.
 
 ## Deploy to Cloudflare
 

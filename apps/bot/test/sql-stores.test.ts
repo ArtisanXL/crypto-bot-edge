@@ -147,3 +147,38 @@ it("values a position without a quote at its last price after an eviction", asyn
 	);
 	expect(equity.toString()).toBe("10000");
 });
+
+it("expires a waiting flatten order after an eviction when the kill switch is released", async () => {
+	await clearStorage();
+	const waiting = {
+		clientOrderId: "a",
+		cycleId: "flatten:1767312300000",
+		instrumentId: "BTC-USDT",
+		side: "sell",
+		quantity: "0.03",
+		reduceOnly: true,
+		status: "planned",
+		reason: "OrderNotSentError: No fresh market data for BTC-USDT",
+		filledQuantity: "0",
+		averagePrice: null,
+		fee: "0",
+		createdAt: 1_767_312_300_000,
+		updatedAt: 1_767_312_300_000,
+	} as const;
+	await accessStorage((storage) => {
+		storage.kv.put("paper-ledger", { cash: "8500", positions: { "BTC-USDT": "0.03" } });
+		new SqlAccountStore(storage, () => {}).setKillSwitch(
+			{ engaged: true, reason: "api", changedAt: waiting.createdAt },
+			[waiting],
+		);
+	});
+	await evictDurableObject(ACCOUNT);
+	await runInDurableObject(ACCOUNT, async (instance) => instance.releaseKillSwitch("api"));
+	await accessStorage((storage) => {
+		const store = new SqlAccountStore(storage, () => {});
+		expect(store.getKillSwitch().engaged).toBe(false);
+		expect(store.getRecentOrders(1)).toMatchObject([
+			{ clientOrderId: "a", status: "expired", reason: "kill-switch-released" },
+		]);
+	});
+});

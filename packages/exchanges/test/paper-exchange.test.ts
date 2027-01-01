@@ -1,10 +1,14 @@
 import type { Instrument, LastPrices, MarketData, OrderSide } from "@crypto-bot-edge/core";
-import { Decimal } from "@crypto-bot-edge/core";
+import { Decimal, OrderNotSentError } from "@crypto-bot-edge/core";
 import { describe, expect, it } from "vite-plus/test";
+import type { PaperExchangeOptions } from "../src/index.ts";
 import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
 
-function createExchange(marketType: Instrument["marketType"] = "spot") {
-	const market = { hasQuotes: true, bid: "99", isOpeningAllowed: true };
+function createExchange(
+	marketType: Instrument["marketType"] = "spot",
+	options: Pick<PaperExchangeOptions, "quoteFreshness"> = {},
+) {
+	const market = { hasQuotes: true, bid: "99", isDown: false, isOpeningAllowed: true };
 	const lastPrices: LastPrices = {};
 	const marketData: MarketData = {
 		getInstruments: async (ids) =>
@@ -16,13 +20,17 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 				minNotional: new Decimal(10),
 			})),
 		getCandles: async () => [],
-		getQuotes: async (ids) =>
-			(market.hasQuotes ? ids : []).map((instrumentId) => ({
+		getQuotes: async (ids) => {
+			if (market.isDown) {
+				throw new Error("timeout");
+			}
+			return (market.hasQuotes ? ids : []).map((instrumentId) => ({
 				instrumentId,
 				bid: new Decimal(market.bid),
 				ask: new Decimal(101),
 				timestamp: 0,
-			})),
+			}));
+		},
 	};
 	const exchange = new PaperExchange({
 		marketData,
@@ -32,6 +40,7 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 		feeRate: new Decimal("0.001"),
 		slippageRate: new Decimal("0.001"),
 		isOpeningAllowed: () => market.isOpeningAllowed,
+		...options,
 	});
 	let sequence = 0;
 	const submit = async (
@@ -114,6 +123,34 @@ describe("PaperExchange", () => {
 		const refused = await submit("sell", "2", "refused");
 		expect(refused).toMatchObject({ status: "rejected", reason: "no-market-data" });
 		expect(await exchange.getOrder("X", "refused")).toEqual(refused);
+	});
+
+	it("returns a known order, and records nothing for a new one, while prices are unavailable", async () => {
+		const { exchange, submit, market } = createExchange();
+		const filled = await submit("buy", "2", "known");
+		market.isDown = true;
+		expect(await submit("buy", "2", "known")).toEqual(filled);
+		await expect(submit("sell", "2", "new")).rejects.toThrow(OrderNotSentError);
+		expect(await exchange.getOrder("X", "new")).toBeNull();
+		market.isDown = false;
+		expect(await submit("sell", "2", "new")).toMatchObject({ status: "filled" });
+	});
+
+	it("executes a client order id once when it is submitted twice at the same time", async () => {
+		const { exchange, submit } = createExchange();
+		await Promise.all([submit("buy", "1", "same"), submit("buy", "1", "same")]);
+		expect((await exchange.getSnapshot()).positions.get("X")?.toString()).toBe("1");
+	});
+
+	it("fills at a quote of exactly the largest age, and sends nothing at an older one", async () => {
+		const clock = { time: 30_000, now: () => clock.time };
+		const { exchange, submit } = createExchange("spot", {
+			quoteFreshness: { clock, maxAgeMs: 30_000 },
+		});
+		expect(await submit("buy", "2")).toMatchObject({ status: "filled" });
+		clock.time += 1;
+		await expect(submit("sell", "2", "old")).rejects.toThrow(OrderNotSentError);
+		expect(await exchange.getOrder("X", "old")).toBeNull();
 	});
 
 	it("neither fills nor values at a crossed quote", async () => {
