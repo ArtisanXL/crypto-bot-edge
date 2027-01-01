@@ -149,9 +149,9 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 | Request | Effect |
 |---|---|
 | `GET /accounts` | List trading account ids |
-| `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders |
-| `POST /accounts/:id/engage-kill-switch` | Cancel and block opening orders. Positions stay open. |
-| `POST /accounts/:id/release-kill-switch` | Allow opening orders again, and cancel what a flatten has not sold yet. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
+| `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders. Reads only stored data, so it answers without market data. `lastPrices` shows the price behind each position, its time and its age, and `equity` uses these prices. It is `null` when a position has no last price. |
+| `POST /accounts/:id/engage-kill-switch` | Block opening orders, and cancel open ones right afterwards. Answers as soon as the block is stored, also while the bot is busy. Positions stay open. |
+| `POST /accounts/:id/release-kill-switch` | Allow opening orders again, once those from before the stop are canceled, and cancel what a flatten has not sold yet. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
 | `POST /accounts/:id/flatten` | Engage the kill switch and close every position |
 
 ## Risk limits

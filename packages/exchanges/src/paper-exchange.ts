@@ -4,6 +4,7 @@ import type {
 	Clock,
 	Exchange,
 	Instrument,
+	LastPrice,
 	MarketData,
 	MarketOrder,
 	OrderReport,
@@ -77,11 +78,24 @@ export interface PaperExchangeOptions {
 	/** Extra price movement against the order, as a fraction, on top of the spread. */
 	slippageRate: Decimal;
 	/**
+	 * Asked right before a fill, after the prices have arrived. While it is false, an order that is
+	 * not reduce-only is rejected. Defaults to always true.
+	 */
+	isOpeningAllowed?: () => boolean;
+	/**
 	 * Largest age of a quote that an order fills at, in milliseconds. An order without such a quote
 	 * was never sent. Leave it out only in backtests: quotes then have no age limit, and an order
 	 * without a valid one is rejected for good.
 	 */
 	quoteFreshness?: { clock: Clock; maxAgeMs: number };
+}
+
+/** The account as stored, valued at last prices. */
+export interface StoredPaperAccount {
+	cash: Decimal;
+	/** Null when a position has no last price. */
+	equity: Decimal | null;
+	positions: ReadonlyMap<string, { quantity: Decimal; lastPrice: LastPrice | null }>;
 }
 
 function toReport(order: PaperOrder): OrderReport {
@@ -135,8 +149,26 @@ export class PaperExchange implements Exchange {
 		return { equity, cash: new Decimal(cash), positions: quantities, valuations };
 	}
 
+	/** Requests no market data, so it also works while that is unavailable. */
+	getStoredAccount(): StoredPaperAccount {
+		const ledger = this.#ledger();
+		const lastPrices = this.#options.lastPrices.getLastPrices();
+		const cash = new Decimal(ledger.cash);
+		const positions = new Map(
+			Object.entries(ledger.positions).map(([id, quantity]) => [
+				id,
+				{ quantity: new Decimal(quantity), lastPrice: lastPrices[id] ?? null },
+			]),
+		);
+		let equity: Decimal | null = cash;
+		for (const { quantity, lastPrice } of positions.values()) {
+			equity = lastPrice && equity ? equity.plus(quantity.times(lastPrice.price)) : null;
+		}
+		return { cash, equity, positions };
+	}
+
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {
-		const { store, quoteFreshness } = this.#options;
+		const { store, quoteFreshness, isOpeningAllowed = () => true } = this.#options;
 		const known = store.getOrder(order.clientOrderId);
 		if (known) {
 			return toReport(known);
@@ -145,6 +177,9 @@ export class PaperExchange implements Exchange {
 		const submittedMeanwhile = store.getOrder(order.clientOrderId);
 		if (submittedMeanwhile) {
 			return toReport(submittedMeanwhile);
+		}
+		if (!order.reduceOnly && !isOpeningAllowed()) {
+			return toReport(this.#refuse(order, "opening-not-allowed"));
 		}
 		const isUsable = (candidate: Quote) =>
 			quoteFreshness
