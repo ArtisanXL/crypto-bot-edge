@@ -199,6 +199,13 @@ Implications (ours):
 
 This samples known delistings. It does not prove that every delisted pair is in the archive.
 
+**Dataset of the registered run: signed off on 2027-01-01.** The [dataset record](../../apps/backtest/registrations/trend-basket-dataset.json) holds its hash and the review. It covers 804 pairs, and the monthly rule selected 66 coins at least once. None of them is on the exclusion list or belongs there. All 13 registered delisted pairs are present.
+
+- Of 95 daily closes that moved by more than a factor of three, 67 are real. The other 28 are changes of the token unit, such as redenominations and reverse splits. They are not corrected, because none is in a coin that was ever selected.
+- For 29 of the 95, a published source backs the verdict. The others rest on the candles around the move.
+- The downloader restored five base volumes of BTTUSDT from early 2019 that had overflowed in the archive. No price was changed.
+- On 30 single days a selected coin has no trades from 00:05 to 00:35 UTC, so the backtest treats it as halted. On 24 of them the coin was listed later that day.
+
 **Still open:** the OKX spot fee tier and the minimum order sizes for the selected coins.
 
 ## Sources

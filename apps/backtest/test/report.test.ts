@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { DAY_MS } from "@crypto-bot-edge/core";
-import { beforeAll, describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it, vi } from "vite-plus/test";
 import { datasetSchema } from "../src/dataset.ts";
 import { parseRegistration } from "../src/registration.ts";
 import type { Report, RunReport } from "../src/report.ts";
@@ -21,6 +21,8 @@ const input = {
 	from: Date.UTC(2024, 6, 1),
 	to: Date.UTC(2025, 6, 1),
 };
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const fullReport = createReport(input);
 

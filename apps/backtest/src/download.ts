@@ -4,7 +4,13 @@ import path from "node:path";
 import { DAY_MS, utcDay } from "@crypto-bot-edge/core";
 import { isInFillWindow } from "@crypto-bot-edge/exchanges";
 import { toFillVolumes, toInstruments } from "./archive-dataset.ts";
-import { fetchArchiveFile, listArchive, parseCandles, readZippedText } from "./archive.ts";
+import {
+	fetchArchiveFile,
+	listArchive,
+	parseCandles,
+	readZippedText,
+	UnexpectedCandleError,
+} from "./archive.ts";
 import type { ArchiveCandle, ArchiveInterval } from "./archive.ts";
 import { datasetSchema } from "./dataset.ts";
 import type { Dataset } from "./dataset.ts";
@@ -35,6 +41,17 @@ export interface DownloadOptions {
 	onProgress?: (finished: number, total: number, interval: ArchiveInterval) => void;
 }
 
+/** A base volume that had overflowed in the archive. */
+export interface RestoredVolume {
+	symbol: string;
+	interval: ArchiveInterval;
+	/** ISO 8601 in UTC. */
+	openTime: string;
+	/** Volumes are in the base asset. */
+	published: string;
+	restored: string;
+}
+
 export interface DownloadSummary {
 	/** Hash of the dataset file. */
 	sha256: string;
@@ -53,6 +70,8 @@ export interface DownloadSummary {
 	fillInstruments: Array<string>;
 	/** Days on which one of them has no candles with trades from 00:05 to 00:35 UTC. */
 	fillGaps: Array<FillGap>;
+	/** Used candles whose base volume differs from the archive. */
+	restoredVolumes: Array<RestoredVolume>;
 	/** Moves to check by hand before any result is calculated. */
 	extremeMoves: Array<ExtremeMove>;
 }
@@ -108,7 +127,8 @@ async function mapInParallel<T, R>(
  * Downloads the daily spot candles of every USDT pair in the archive, delisted ones included,
  * and the 5-minute candles of the fill window for each instrument that was ever selected.
  * Writes them as one dataset. An older dataset is removed first, and any failure throws before
- * the new one is written.
+ * the new one is written. Unexpected candles of the same interval are
+ * collected, so that one error names them all.
  */
 export async function downloadDataset(options: DownloadOptions): Promise<DownloadSummary> {
 	const { cacheDirectory, output, firstDay, lastDay, request, retryDelayMs } = options;
@@ -152,6 +172,26 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		});
 	};
 
+	const restoredVolumes: Array<RestoredVolume> = [];
+	const problems: Array<string> = [];
+	const throwProblems = () => {
+		if (problems.length > 0) {
+			throw new Error(problems.toSorted().join("\n"));
+		}
+	};
+
+	const parseFile = (name: string, content: Uint8Array, interval: ArchiveInterval) => {
+		try {
+			return parseCandles(readZippedText(content), interval);
+		} catch (error) {
+			if (error instanceof UnexpectedCandleError) {
+				problems.push(`${name}\n${error.message}`);
+				return [];
+			}
+			throw error;
+		}
+	};
+
 	const readCandles = async (
 		symbol: string,
 		interval: ArchiveInterval,
@@ -159,7 +199,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 	): Promise<Array<ArchiveCandle>> => {
 		const candles: Array<ArchiveCandle> = [];
 		const read = async (name: string) => {
-			const parsed = parseCandles(readZippedText(await getVerified(name)), interval);
+			const parsed = parseFile(name, await getVerified(name), interval);
 			candles.push(
 				...parsed.filter(({ openTime }) => interval === "1d" || isInFillWindow(openTime)),
 			);
@@ -173,10 +213,22 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 				await read(name);
 			}
 		}
-		return candles.filter(({ openTime }) => {
+		const used = candles.filter(({ openTime }) => {
 			const day = utcDay(openTime);
 			return day >= (range.firstDay ?? "") && day <= range.lastDay;
 		});
+		for (const { openTime, baseVolume, publishedBaseVolume } of used) {
+			if (publishedBaseVolume !== undefined) {
+				restoredVolumes.push({
+					symbol,
+					interval,
+					openTime: new Date(openTime).toISOString(),
+					published: publishedBaseVolume,
+					restored: baseVolume,
+				});
+			}
+		}
+		return used;
 	};
 
 	await rm(output, { force: true });
@@ -194,6 +246,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 			instrument,
 		}));
 	});
+	throwProblems();
 	const daily = recorded.flat();
 	const ranges = findFillRanges(
 		daily.map(({ instrument }) => instrument),
@@ -219,6 +272,7 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 			return [instrument.id, toFillVolumes(candles)] as const;
 		},
 	);
+	throwProblems();
 	const fillVolumes = new Map(fills);
 
 	const dataset: Dataset = datasetSchema.parse({
@@ -247,6 +301,10 @@ export async function downloadDataset(options: DownloadOptions): Promise<Downloa
 		endedOneDayEarly: endingOn(Date.parse(lastDay) - DAY_MS),
 		fillInstruments: [...ranges.keys()],
 		fillGaps: findFillGaps(dataset.instruments, ranges),
+		restoredVolumes: restoredVolumes.toSorted((left, right) => {
+			const [a, b] = [left, right].map((item) => item.symbol + item.interval + item.openTime);
+			return (a ?? "") < (b ?? "") ? -1 : 1;
+		}),
 		extremeMoves: findExtremeMoves(dataset.instruments),
 	};
 }
