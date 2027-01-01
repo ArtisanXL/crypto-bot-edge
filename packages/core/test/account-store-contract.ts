@@ -89,7 +89,12 @@ export function describeAccountStore(name: string, open: () => Promise<AccountSt
 
 		it("keeps the kill switch, the risk day and events", async () => {
 			const { access, readEvents } = await open();
-			const killSwitch = { engaged: true, reason: "test", changedAt: CREATED_AT };
+			const killSwitch = {
+				engaged: true,
+				reason: "test",
+				changedAt: CREATED_AT,
+				flatten: { requestedAt: CREATED_AT },
+			};
 			const riskDay = {
 				day: "2026-01-02",
 				startEquity: "10000",

@@ -59,6 +59,16 @@ export interface KillSwitchState {
 	engaged: boolean;
 	reason: string | null;
 	changedAt: number | null;
+	/**
+	 * Present while a flatten is not finished. It is part of this state, so that every release, also
+	 * one by an older version, ends it in the same write.
+	 */
+	flatten?: FlattenRequest;
+}
+
+export interface FlattenRequest {
+	/** UTC epoch ms. */
+	requestedAt: number;
 }
 
 export interface AccountEvent {
