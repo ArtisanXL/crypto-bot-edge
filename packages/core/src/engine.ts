@@ -6,7 +6,7 @@ import { isFreshQuote, isValidQuote, isWithinMaxSpread, midPrice } from "./marke
 import type { PlanInput } from "./planner.ts";
 import { planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
+import { canSetPrice, evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
 import type {
 	AccountEvent,
 	AccountStore,
@@ -318,18 +318,13 @@ export class AccountEngine {
 		}
 	}
 
-	/** Whether the quote is fresh and within the maximum spread. */
-	#canSetPrice(quote: Quote): boolean {
-		const { config, clock } = this.#deps;
-		const { maxQuoteAgeMs, maxSpread } = config.risk;
-		return isFreshQuote(quote, clock.now(), maxQuoteAgeMs) && isWithinMaxSpread(quote, maxSpread);
-	}
-
 	#checkDrawdown({ snapshot, quotes }: AccountView): void {
-		const { config, store, enforceDrawdownLimit = true } = this.#deps;
+		const { config, store, clock, enforceDrawdownLimit = true } = this.#deps;
 		const freshPrices = new Map(
 			[...quotes.values()].flatMap((quote) =>
-				this.#canSetPrice(quote) ? [[quote.instrumentId, midPrice(quote)] as const] : [],
+				canSetPrice(quote, clock.now(), config.risk)
+					? [[quote.instrumentId, midPrice(quote)] as const]
+					: [],
 			),
 		);
 		const previous = store.getDrawdown();
@@ -521,11 +516,9 @@ export class AccountEngine {
 		missing: ReadonlyArray<string>,
 		{ snapshot, instruments, quotes }: AccountView,
 	): { missing: Array<string>; withoutFreshQuote: Array<string> } {
+		const { config, clock } = this.#deps;
 		const isLive = (id: string) => instruments.get(id)?.isLive !== false;
-		const hasFreshQuote = (id: string) => {
-			const quote = quotes.get(id);
-			return quote !== undefined && this.#canSetPrice(quote);
-		};
+		const hasFreshQuote = (id: string) => canSetPrice(quotes.get(id), clock.now(), config.risk);
 		return {
 			missing: missing.filter(isLive),
 			withoutFreshQuote: [...new Set([...universe, ...snapshot.positions.keys()])].filter(

@@ -62,11 +62,15 @@ function reject(reason: RiskRejection): RiskVerdict {
 	return { approved: false, reason, retryable: RETRYABLE.has(reason) };
 }
 
-function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
-	const { maxQuoteAgeMs, maxSpread } = context.limits;
+/** Whether a quote may back an opening order and value a position: fresh and not too wide. */
+export function canSetPrice(
+	quote: Quote | undefined,
+	now: number,
+	{ maxQuoteAgeMs, maxSpread }: Pick<RiskLimits, "maxQuoteAgeMs" | "maxSpread">,
+): quote is Quote {
 	return (
 		quote !== undefined &&
-		isFreshQuote(quote, context.now, maxQuoteAgeMs) &&
+		isFreshQuote(quote, now, maxQuoteAgeMs) &&
 		isWithinMaxSpread(quote, maxSpread)
 	);
 }
@@ -118,7 +122,7 @@ export function evaluateOrder(
 	let unpriced = ZERO;
 	for (const [instrumentId, quantity] of projected) {
 		const quote = quotes.get(instrumentId);
-		const hasFreshQuote = isFresh(quote, context);
+		const hasFreshQuote = canSetPrice(quote, context.now, limits);
 		if (!hasFreshQuote && instrumentId === order.instrumentId) {
 			return reject("stale-quote");
 		}

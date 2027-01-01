@@ -186,6 +186,7 @@ export async function simulate(
 		marketData,
 		store: new MemoryPaperStore(),
 		lastPrices: store,
+		maxSpread: config.risk.maxSpread,
 		...config.paper,
 	});
 	const engine = new AccountEngine({

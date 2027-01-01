@@ -1409,12 +1409,12 @@ function setUpCounts(otherInstruments: Array<string> = []) {
 	);
 	setup.marketData.fixedPrice = 100;
 	const { clock, exchange, store, createEngine, marketData } = setup;
-	const setMinimum = (minNotional: number) => {
+	const setMinimum = (minimum: Partial<Pick<Instrument, "minNotional" | "minQuantity">>) => {
 		const getInstruments = SyntheticMarketData.prototype.getInstruments.bind(marketData);
 		vi.spyOn(marketData, "getInstruments").mockImplementation(async (ids) =>
 			(await getInstruments(ids)).map((instrument) => ({
 				...instrument,
-				minNotional: new Decimal(minNotional),
+				...minimum,
 			})),
 		);
 	};
@@ -1495,9 +1495,12 @@ describe("a change in the number of long models", () => {
 		expect(executedCount()).toBe(9);
 	});
 
-	it("stays pending while the change is below the exchange minimum", async () => {
+	it.each([
+		["value", { minNotional: new Decimal(150) }],
+		["quantity", { minQuantity: new Decimal("1.5") }],
+	])("stays pending while the change is below the minimum %s", async (_name, minimum) => {
 		const { setMinimum, decideNextDay, trades, executedCount, store } = setUpCounts();
-		setMinimum(150);
+		setMinimum(minimum);
 		await decideNextDay(9);
 		await decideNextDay(10);
 		expect(trades()).toEqual(["buy 9"]);
@@ -1567,7 +1570,7 @@ describe("a position near the exchange minimum", () => {
 	it("is reported as dust once, and closed when it is above the minimum", async () => {
 		const { setMinimum, marketData, decideNextDay, trades, store, position } = setUpCounts();
 		await decideNextDay(1);
-		setMinimum(150);
+		setMinimum({ minNotional: new Decimal(150) });
 		for (let day = 0; day < 3; day += 1) {
 			await decideNextDay(0);
 		}
@@ -1595,7 +1598,7 @@ describe("a position near the exchange minimum", () => {
 		clock.time += 30 * 60_000;
 		model.count = 1;
 		await decideAfterGrace();
-		setMinimum(150);
+		setMinimum({ minNotional: new Decimal(150) });
 		model.count = 0;
 		await decideAfterGrace();
 		marketData.withoutCandle = [COIN];
@@ -1609,7 +1612,7 @@ describe("a position near the exchange minimum", () => {
 	it("is closed fully instead of leaving a remainder below the minimum", async () => {
 		const { setMinimum, decideNextDay, trades, position, executedCount } = setUpCounts();
 		await decideNextDay(5);
-		setMinimum(250);
+		setMinimum({ minNotional: new Decimal(250) });
 		await decideNextDay(2);
 		expect(trades()).toEqual(["buy 5", "sell 5"]);
 		expect(await position()).toBe("0");
@@ -1619,7 +1622,7 @@ describe("a position near the exchange minimum", () => {
 	it("stays pending when both the reduction and the remainder are below the minimum", async () => {
 		const { setMinimum, decideNextDay, trades, executedCount } = setUpCounts();
 		await decideNextDay(5);
-		setMinimum(350);
+		setMinimum({ minNotional: new Decimal(350) });
 		await decideNextDay(3);
 		expect(trades()).toEqual(["buy 5"]);
 		expect(executedCount()).toBe(5);
