@@ -22,7 +22,7 @@ A decision waits for everything that it needs, not only for candles. Until 35 mi
 
 - a reselection that is due has failed,
 - an instrument of the universe has no newest candle, or
-- an instrument of the universe, or a held one, has no fresh quote.
+- an instrument of the universe, or a held one, has no fresh quote. A quote above the maximum spread counts as none, if the account sets that limit.
 
 Each tick tries again. Nothing is saved as decided, and one event per decision records why it was postponed first. An instrument that the market data reports as not live is not waited for, because its data will not arrive.
 

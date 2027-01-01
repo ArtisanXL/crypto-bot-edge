@@ -19,9 +19,9 @@ A strategy that returns no counts has no pending changes, and only the band appl
 
 ## Amendment: small positions and short cash
 
-A small account often cannot trade exactly to its targets, because of the exchange minimum or because of missing cash. The planner handles both, for every strategy.
+A small account often cannot trade exactly to its targets, because of the exchange minimum or because of missing cash. The planner handles both, for every strategy. The minimum is a value in the quote asset and, where the exchange has one, also a quantity in the base asset. A trade below either is below the minimum.
 
 - A position with a zero target that is below the minimum is dust. A sale is valued after spread and slippage, as the exchange would value it. Dust gets no order, is recorded once, and is closed in the first cycle in which it is above the minimum.
 - A reduction that would leave less than the minimum closes the whole position, whatever the smallest trade weight is. This counts as traded. A reduction that is itself below the minimum waits.
-- Buys that exceed the available cash shrink by one factor, instead of filling in alphabetical order until the cash is gone. Available cash includes the expected proceeds of a sale only when its instrument has a fresh quote, and excludes the cash buffer. The buys may pay their own costs from that buffer.
+- Buys that exceed the available cash shrink by one factor, instead of filling in alphabetical order until the cash is gone. Available cash includes the expected proceeds of a sale only when its instrument has a fresh quote, of any spread, and excludes the cash buffer. The buys may pay their own costs from that buffer.
 - When a scaled buy falls below the minimum, the smallest such buy is dropped, ties by instrument id, and the rest are scaled again. Scaled and dropped buys leave their change pending.

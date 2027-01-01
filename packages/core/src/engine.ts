@@ -2,11 +2,11 @@ import type { TradingAccountConfig } from "./config.ts";
 import { Decimal } from "./decimal.ts";
 import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
-import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
+import { isFreshQuote, isValidQuote, isWithinMaxSpread, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
 import { isDust, planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
-import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
+import { canSetPrice, evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
 import type {
 	AccountEvent,
 	AccountStore,
@@ -89,11 +89,11 @@ interface DecisionUniverse {
 interface AccountView {
 	snapshot: AccountSnapshot;
 	instruments: ReadonlyMap<string, Instrument>;
-	/** Only valid quotes. */
+	/** Only valid quotes, including those above the maximum spread, because a sale fills at them. */
 	quotes: ReadonlyMap<string, Quote>;
 	/**
 	 * Mid prices. Covers the universe and every position, except instruments that never
-	 * had a valid quote.
+	 * had a valid quote within the maximum spread.
 	 */
 	lastPrices: ReadonlyMap<string, Decimal>;
 	riskDay: RiskDay;
@@ -377,14 +377,14 @@ export class AccountEngine {
 
 	/**
 	 * Which positions a flatten can sell now, and which it leaves as dust. Dust is valued at the mid
-	 * price, so that a bid that is only briefly low does not end the flatten. One without a fresh
-	 * quote is in neither set, unless it is smaller than one lot, and so is one whose sale is still on
-	 * its way.
+	 * price, or at its last price when the spread is above the maximum, so that a bid that is only
+	 * briefly low does not end the flatten. One without a fresh quote is in neither set, unless it is
+	 * smaller than one lot, and so is one whose sale is still on its way.
 	 */
 	#classifyPositions(view: AccountView): { sellable: Set<string>; dust: Set<string> } {
 		const { config, store } = this.#deps;
 		const quotes = this.#freshQuotes(view);
-		const prices = new Map([...quotes].map(([id, quote]) => [id, midPrice(quote)]));
+		const prices = new Map([...view.lastPrices].filter(([id]) => quotes.has(id)));
 		const onTheirWay = new Set(
 			store
 				.getOrdersByStatus(["planned", ...UNRESOLVED_STATUSES])
@@ -433,7 +433,7 @@ export class AccountEngine {
 		const { config, store, clock, enforceDrawdownLimit = true } = this.#deps;
 		const freshPrices = new Map(
 			[...quotes.values()].flatMap((quote) =>
-				isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs)
+				canSetPrice(quote, clock.now(), config.risk)
 					? [[quote.instrumentId, midPrice(quote)] as const]
 					: [],
 			),
@@ -619,7 +619,8 @@ export class AccountEngine {
 
 	/**
 	 * What a decision should wait for. An instrument that is not live is left out, because its data
-	 * will not arrive. Held instruments outside the universe need only a quote.
+	 * will not arrive. Held instruments outside the universe need only a quote. A quote above the
+	 * maximum spread counts as not fresh.
 	 */
 	#findLateData(
 		universe: ReadonlyArray<string>,
@@ -628,10 +629,7 @@ export class AccountEngine {
 	): { missing: Array<string>; withoutFreshQuote: Array<string> } {
 		const { config, clock } = this.#deps;
 		const isLive = (id: string) => instruments.get(id)?.isLive !== false;
-		const hasFreshQuote = (id: string) => {
-			const quote = quotes.get(id);
-			return quote !== undefined && isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs);
-		};
+		const hasFreshQuote = (id: string) => canSetPrice(quotes.get(id), clock.now(), config.risk);
 		return {
 			missing: missing.filter(isLive),
 			withoutFreshQuote: [...new Set([...universe, ...snapshot.positions.keys()])].filter(
@@ -747,6 +745,7 @@ export class AccountEngine {
 			instruments: view.instruments,
 			prices: view.lastPrices,
 			quotes: view.quotes,
+			maxSpread: config.risk.maxSpread,
 			executable: new Set(freshQuotes.map((quote) => quote.instrumentId)),
 			feeRate: config.paper.feeRate,
 			slippageRate: config.paper.slippageRate,
@@ -910,10 +909,12 @@ export class AccountEngine {
 				Object.entries(storedPrices).filter(([id]) => instrumentIds.includes(id)),
 			),
 			...Object.fromEntries(
-				quotes.map((quote) => [
-					quote.instrumentId,
-					{ price: midPrice(quote).toString(), timestamp: quote.timestamp },
-				]),
+				quotes
+					.filter((quote) => isWithinMaxSpread(quote, config.risk.maxSpread))
+					.map((quote) => [
+						quote.instrumentId,
+						{ price: midPrice(quote).toString(), timestamp: quote.timestamp },
+					]),
 			),
 		};
 		store.setLastPrices(lastPrices);

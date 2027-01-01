@@ -1,7 +1,7 @@
 import { Decimal, ZERO } from "./decimal.ts";
 import type { AccountSnapshot, OrderSide } from "./exchange.ts";
 import type { Instrument, Quote } from "./market.ts";
-import { isFreshQuote, midPrice } from "./market.ts";
+import { isFreshQuote, isWithinMaxSpread, midPrice } from "./market.ts";
 
 export interface RiskLimits {
 	/** Largest absolute position value per instrument, as a fraction of equity. */
@@ -19,6 +19,11 @@ export interface RiskLimits {
 	 * Above it, every opening order is refused.
 	 */
 	maxUnpricedWeight: Decimal;
+	/**
+	 * Largest spread of a quote that may back an opening order or value a position, as a fraction
+	 * of the mid price. A quote above it counts as no fresh quote here. Left out means no limit.
+	 */
+	maxSpread?: Decimal | undefined;
 }
 
 export interface RiskContext {
@@ -57,8 +62,17 @@ function reject(reason: RiskRejection): RiskVerdict {
 	return { approved: false, reason, retryable: RETRYABLE.has(reason) };
 }
 
-function isFresh(quote: Quote | undefined, context: RiskContext): quote is Quote {
-	return quote !== undefined && isFreshQuote(quote, context.now, context.limits.maxQuoteAgeMs);
+/** Whether a quote may back an opening order and value a position: fresh and not too wide. */
+export function canSetPrice(
+	quote: Quote | undefined,
+	now: number,
+	{ maxQuoteAgeMs, maxSpread }: Pick<RiskLimits, "maxQuoteAgeMs" | "maxSpread">,
+): quote is Quote {
+	return (
+		quote !== undefined &&
+		isFreshQuote(quote, now, maxQuoteAgeMs) &&
+		isWithinMaxSpread(quote, maxSpread)
+	);
 }
 
 /**
@@ -108,7 +122,7 @@ export function evaluateOrder(
 	let unpriced = ZERO;
 	for (const [instrumentId, quantity] of projected) {
 		const quote = quotes.get(instrumentId);
-		const hasFreshQuote = isFresh(quote, context);
+		const hasFreshQuote = canSetPrice(quote, context.now, limits);
 		if (!hasFreshQuote && instrumentId === order.instrumentId) {
 			return reject("stale-quote");
 		}

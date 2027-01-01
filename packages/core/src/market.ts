@@ -12,6 +12,8 @@ export interface Instrument {
 	lotSize: Decimal;
 	/** Smallest order value, in the quote asset. */
 	minNotional: Decimal;
+	/** Smallest order quantity, in the base asset. Left out means 0. */
+	minQuantity?: Decimal;
 	/** False while the exchange does not trade it. Left out means true. */
 	isLive?: boolean;
 }
@@ -82,4 +84,15 @@ export function isFreshQuote(quote: Quote, now: number, maxAgeMs: number): boole
 /** A quote with a missing side or crossed prices must never set a price. */
 export function isValidQuote(quote: Quote): boolean {
 	return quote.bid.gt(0) && quote.ask.gte(quote.bid);
+}
+
+/**
+ * Whether the spread is at most `maxSpread`, a fraction of the mid price. Above it, a quote backs
+ * no opening order and values no position, but a reducing order can still fill at it. Without a
+ * limit, every spread is allowed.
+ */
+export function isWithinMaxSpread(quote: Quote, maxSpread: Decimal | undefined): boolean {
+	return (
+		maxSpread === undefined || quote.ask.minus(quote.bid).lte(midPrice(quote).times(maxSpread))
+	);
 }
