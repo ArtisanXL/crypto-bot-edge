@@ -48,6 +48,6 @@ describe("the candidates of a recorded month", () => {
 		);
 		expect(unavailable).toEqual([]);
 		expect(candidates.map(({ instrumentId }) => instrumentId)).toEqual(["BTC-USDT"]);
-		expect(candidates[0]?.dailyQuoteVolumes.at(-1)?.openTime).toBe(MONTH_START - DAY_MS);
+		expect(candidates[0]?.dailyQuoteVolumes?.at(-1)?.openTime).toBe(MONTH_START - DAY_MS);
 	});
 });

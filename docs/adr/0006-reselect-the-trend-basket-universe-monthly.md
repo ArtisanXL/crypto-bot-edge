@@ -21,3 +21,11 @@ A delisted instrument leaves the universe for good once it is settled, also a fi
 ## Amendment: a failed reselection postpones the decision
 
 Until 35 minutes after the candle closes, a failed reselection postpones the decision, and the next tick reselects again (ADR 0004). One that succeeds in that time is used in the same day's decision. Only a reselection that still fails afterwards has the consequences above: the old universe is traded, or a cycle without orders is recorded when there is none, and the next cycle retries.
+
+## Amendment: candidates from OKX
+
+On OKX the candidates are the live USDT spot pairs that OKX classifies as crypto. The registered rule and its exclusion list do not change. A second, dated list names assets that only OKX has, such as tokenized stocks, staked coins and stablecoins. It belongs to the OKX universe source, so a backtest never uses it.
+
+- A pair in any other state is unavailable and only left out itself.
+- Volumes are requested only for coins that pass the listing age and both exclusion lists.
+- One missing answer fails the reselection, also an answer without any candle. A day without a candle in an answer that has others counts as zero volume.

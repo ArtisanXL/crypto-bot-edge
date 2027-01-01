@@ -289,6 +289,39 @@ describe("instruments from OKX", () => {
 	});
 });
 
+describe("whether OKX trades an instrument", () => {
+	it.each([
+		["a live one", "BTC-USDT", true],
+		["a suspended one", "HALT-USDT", false],
+		["one without trading rules yet", "NEW-USDT", false],
+		["one that is not listed", "GONE-USDT", false],
+	])("answers for %s", async (_name, instrumentId, expected) => {
+		server.replies.set(INSTRUMENTS, () => Response.json(instruments));
+
+		await expect(runTimers(createMarketData().isLive(instrumentId))).resolves.toBe(expected);
+	});
+
+	it.each<[string, () => Response]>([
+		["refused", () => okxError("50011", 429)],
+		["empty", () => okxAnswer([])],
+	])("fails while the list is %s", async (_name, answer) => {
+		server.replies.set(INSTRUMENTS, answer);
+
+		await expect(runTimers(createMarketData().isLive("GONE-USDT"))).rejects.toThrow(INSTRUMENTS);
+	});
+
+	it("fails when an old list cannot be loaded again", async () => {
+		server.replies.set(INSTRUMENTS, (_request, index) =>
+			index === 0 ? Response.json(instruments) : okxError("51000"),
+		);
+		const marketData = createMarketData();
+		await runTimers(marketData.isLive("GONE-USDT"));
+		await vi.advanceTimersByTimeAsync(DAY_MS);
+
+		await expect(runTimers(marketData.isLive("GONE-USDT"))).rejects.toThrow("51000");
+	});
+});
+
 const one = { ...daily, count: 1 };
 
 describe("failures of OKX", () => {

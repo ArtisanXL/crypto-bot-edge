@@ -24,6 +24,8 @@ const MAX_PAGE_SIZE = 300;
 const QUOTES_MAX_AGE_MS = 5000;
 const INSTRUMENTS_MAX_AGE_MS = DAY_MS;
 const QUOTE_ASSET = "USDT";
+/** `instCategory` of cryptocurrencies. Stocks, commodities, currencies and bonds have others. */
+const CRYPTO_CATEGORY = "1";
 /** In USDT. OKX publishes only a minimum quantity, so this is the minimum of the backtest. */
 const MIN_NOTIONAL = new Decimal(5);
 
@@ -78,6 +80,10 @@ const instrumentSchema = z.object({
 	state: z.string(),
 });
 
+const stateSchema = z.object({ state: z.string().min(1) });
+const pairSchema = stateSchema.extend({ quoteCcy: z.string(), instCategory: z.string() });
+const livePairSchema = z.object({ baseCcy: z.string().min(1), listTime: time });
+
 function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
 	const result = schema.safeParse(value);
 	if (!result.success) {
@@ -104,12 +110,25 @@ function parseInstrument(listed: Listed): Required<Instrument> {
 		lotSize: rules.lotSz,
 		minQuantity: rules.minSz,
 		minNotional: MIN_NOTIONAL,
-		isLive: rules.state === "live",
+		isLive: isLiveState(rules),
 	};
+}
+
+function isLiveState({ state }: { state: string }): boolean {
+	return state === "live";
 }
 
 /** A candle with its exact volumes. */
 export interface OkxCandle extends Candle, RecordedVolume {}
+
+/** A spot pair that OKX trades now. */
+export interface OkxPair {
+	instrumentId: string;
+	baseAsset: string;
+	quoteAsset: string;
+	/** UTC epoch ms. OKX does not say that it is the time of the first trade. */
+	listTime: number;
+}
 
 export interface OkxMarketDataOptions {
 	clock: Clock;
@@ -157,6 +176,43 @@ export class OkxMarketData implements MarketData {
 			}
 			return parseInstrument(listed);
 		});
+	}
+
+	/**
+	 * Whether OKX lists the instrument and trades it. Throws when the list cannot be loaded, so that
+	 * an outage never looks like a delisting. The list is at most 24 hours old.
+	 */
+	async isLive(instrumentId: string, { signal }: AbortOptions = {}): Promise<boolean> {
+		const listed = (await this.#instruments.get(signal)).get(instrumentId);
+		return (
+			listed !== undefined && isLiveState(parse(stateSchema, listed, `instrument ${instrumentId}`))
+		);
+	}
+
+	/**
+	 * Returns every USDT pair that OKX classifies as crypto. Those in any other state than live are
+	 * only named in `unavailable`. The list is at most 24 hours old.
+	 */
+	async getCryptoPairs({ signal }: AbortOptions = {}): Promise<{
+		live: Array<OkxPair>;
+		unavailable: Array<string>;
+	}> {
+		const live: Array<OkxPair> = [];
+		const unavailable: Array<string> = [];
+		for (const [instrumentId, listed] of await this.#instruments.get(signal)) {
+			const name = `instrument ${instrumentId}`;
+			const pair = parse(pairSchema, listed, name);
+			if (pair.quoteCcy !== QUOTE_ASSET || pair.instCategory !== CRYPTO_CATEGORY) {
+				continue;
+			}
+			if (isLiveState(pair)) {
+				const { baseCcy, listTime } = parse(livePairSchema, listed, name);
+				live.push({ instrumentId, baseAsset: baseCcy, quoteAsset: QUOTE_ASSET, listTime });
+			} else {
+				unavailable.push(instrumentId);
+			}
+		}
+		return { live, unavailable };
 	}
 
 	/**
