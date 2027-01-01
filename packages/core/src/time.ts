@@ -1,9 +1,11 @@
-export type CandleInterval = "1h" | "4h" | "1d";
+export type CandleInterval = "5m" | "1h" | "4h" | "1d";
 
-const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
 export const DAY_MS = 24 * HOUR_MS;
 
 const INTERVAL_MS: Record<CandleInterval, number> = {
+	"5m": 5 * MINUTE_MS,
 	"1h": HOUR_MS,
 	"4h": 4 * HOUR_MS,
 	"1d": DAY_MS,

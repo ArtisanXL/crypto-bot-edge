@@ -192,7 +192,7 @@ The Worker is named `crypto-bot-edge-paper` and needs a Workers secret called `A
 | Path | Contents |
 |---|---|
 | `packages/core` | Strategy interface, trade planner, risk layer, account engine. No Cloudflare APIs. |
-| `packages/exchanges` | Paper exchange, recorded and synthetic market data |
+| `packages/exchanges` | Paper exchange, and market data from OKX, recordings and a synthetic source |
 | `apps/bot` | The Worker: HTTP API, cron trigger, one Durable Object per trading account |
 | `apps/backtest` | Local backtest command |
 | `docs/adr` | Architecture decisions and their reasons |
