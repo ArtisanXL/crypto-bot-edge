@@ -3,6 +3,7 @@ import type {
 	AccountStore,
 	CycleRecord,
 	CycleSave,
+	DecisionEvents,
 	DrawdownState,
 	ExecutedCounts,
 	KillSwitchState,
@@ -13,6 +14,7 @@ import type {
 	StrategyStateRecord,
 	UniverseRecord,
 } from "@crypto-bot-edge/core";
+import { addDecisionEvent } from "@crypto-bot-edge/core";
 import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
 
 /** Add new statements at the end. Never edit an applied one. */
@@ -196,6 +198,17 @@ export class SqlAccountStore implements AccountStore {
 			JSON.stringify(event.data),
 		);
 		this.#onEvent(event);
+	}
+
+	appendDecisionEvent(candleOpenTime: number, event: AccountEvent): void {
+		this.#storage.transactionSync(() => {
+			const previous = this.#storage.kv.get<DecisionEvents>("decision-events") ?? null;
+			const added = addDecisionEvent(previous, candleOpenTime, event.type);
+			if (added) {
+				this.#storage.kv.put("decision-events", added);
+				this.appendEvent(event);
+			}
+		});
 	}
 }
 

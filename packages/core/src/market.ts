@@ -12,6 +12,8 @@ export interface Instrument {
 	lotSize: Decimal;
 	/** Smallest order value, in the quote asset. */
 	minNotional: Decimal;
+	/** False while the exchange does not trade it. Left out means true. */
+	isLive?: boolean;
 }
 
 /** Prices are floating point because candles feed indicators only, never order sizes. */

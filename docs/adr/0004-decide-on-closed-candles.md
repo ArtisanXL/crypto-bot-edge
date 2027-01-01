@@ -15,3 +15,19 @@ A candle is decided once per trading account, whatever strategy version or confi
 Stored strategy state is bound to the strategy id, version, candle interval and parameters that wrote it. After a change of any of them the strategy starts without state and rebuilds it from a long candle history. With usable state it gets a short history, extended for each instrument by the candles that its state has missed. State from another writer is ignored and never migrated.
 
 Executed counts are not part of the strategy state. They describe what the account last traded to, so they survive a change.
+
+## Amendment: waiting for late data
+
+A decision waits for everything that it needs, not only for candles. Until 35 minutes after the candle closes, it is postponed while:
+
+- a reselection that is due has failed,
+- an instrument of the universe has no newest candle, or
+- an instrument of the universe, or a held one, has no fresh quote.
+
+Each tick tries again. Nothing is saved as decided, and one event per decision records why it was postponed first. An instrument that the market data reports as not live is not waited for, because its data will not arrive.
+
+After the 35 minutes, the rules above apply. A missing quote then no longer delays anything: its instrument is not bought, and the others are decided. A failed request or an invalid answer for the candles of one instrument counts as a missing candle of that instrument alone.
+
+An account can also set an earliest decision time after the close, so that its fills fall into a known window. Before that time a tick decides nothing, not even an older candle that is still undecided.
+
+Waiting costs up to 35 minutes of delay for every instrument, exits included, when only one of them has no data. We accept this, because deciding without that data would cost the instrument a whole day.

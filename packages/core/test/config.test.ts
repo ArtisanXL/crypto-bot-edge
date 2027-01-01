@@ -23,6 +23,29 @@ describe("the drawdown limit of a trading account", () => {
 	});
 });
 
+const parseExecution = (execution: { earliestDecisionMs?: number }) =>
+	parseTradingAccountConfig({
+		id: "test",
+		mode: "paper",
+		strategy: { kind: "fixed-weight", interval: "1d", weights: { "BTC-USDT": 0.1 } },
+		risk: {},
+		execution,
+		paper: { initialCash: "100", feeRate: "0", slippageRate: "0" },
+	}).execution;
+
+describe("the earliest decision time of a trading account", () => {
+	it("is absent from the parsed configuration when it is not set", () => {
+		expect(JSON.stringify(parseExecution({}))).toBe(
+			'{"cashBuffer":"0.01","minTradeWeight":"0.01","driftBand":"0","planTtlMs":3600000,"missingCandleGraceMs":2100000,"unknownOrderGraceMs":120000}',
+		);
+		expect(parseExecution({ earliestDecisionMs: 300_000 }).earliestDecisionMs).toBe(300_000);
+	});
+
+	it.each([-1, 0.5, 2_100_001, 3_600_000])("cannot be %s", (earliestDecisionMs) => {
+		expect(() => parseExecution({ earliestDecisionMs })).toThrow("earliestDecisionMs");
+	});
+});
+
 const parseTrendBasket = (
 	execution: { minTradeWeight?: string; driftBand?: string },
 	risk: { maxUnpricedWeight?: string },
