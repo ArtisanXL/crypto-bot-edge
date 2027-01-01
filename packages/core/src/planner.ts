@@ -62,7 +62,13 @@ export interface PlanInput {
 	pending: ReadonlySet<string>;
 }
 
-function getInstrument({ instruments }: PlanInput, instrumentId: string): Instrument {
+/** What decides whether the exchange accepts the size of a trade. */
+type MinimumInput = Pick<PlanInput, "instruments" | "quotes" | "prices" | "slippageRate">;
+
+function getInstrument(
+	{ instruments }: Pick<PlanInput, "instruments">,
+	instrumentId: string,
+): Instrument {
 	const instrument = instruments.get(instrumentId);
 	if (!instrument) {
 		throw new Error(`Missing instrument for ${instrumentId}`);
@@ -77,7 +83,7 @@ function getInstrument({ instruments }: PlanInput, instrumentId: string): Instru
  */
 function isBelowMinimum(
 	trade: Pick<PlannedTrade, "instrumentId" | "side" | "quantity">,
-	input: PlanInput,
+	input: MinimumInput,
 ): boolean {
 	const { instrumentId, side, quantity } = trade;
 	const { lotSize, minNotional, minQuantity = ZERO, tickSize } = getInstrument(input, instrumentId);
@@ -91,6 +97,24 @@ function isBelowMinimum(
 		quantity.lt(minQuantity) ||
 		(price?.times(quantity).lt(minNotional) ?? false)
 	);
+}
+
+/** The order that closes a position, as far as its lot size allows. */
+function closingTrade(
+	instrumentId: string,
+	position: Decimal,
+	input: MinimumInput,
+): Pick<PlannedTrade, "instrumentId" | "side" | "quantity"> {
+	return {
+		instrumentId,
+		side: position.gt(0) ? "sell" : "buy",
+		quantity: roundDownToStep(position.abs(), getInstrument(input, instrumentId).lotSize),
+	};
+}
+
+/** Whether the exchange would refuse the order that closes this position, because it is too small. */
+export function isDust(instrumentId: string, position: Decimal, input: MinimumInput): boolean {
+	return isBelowMinimum(closingTrade(instrumentId, position, input), input);
 }
 
 /** Cash gained by a trade after its fee, negative for a buy. Zero without a quote. */
@@ -193,11 +217,14 @@ export function planTrades(input: PlanInput): TradePlan {
 		const position = snapshot.positions.get(instrumentId) ?? ZERO;
 		const target = price ? sizingEquity.times(weight).div(price) : ZERO;
 		const gap = target.minus(position).abs();
-		const closeQuantity = roundDownToStep(position.abs(), instrument.lotSize);
-		const closeSide = position.gt(0) ? "sell" : "buy";
+		const { quantity: closeQuantity, side: closeSide } = closingTrade(
+			instrumentId,
+			position,
+			input,
+		);
 		const isTooSmallToClose = (quantity: Decimal) =>
 			isBelowMinimum({ instrumentId, side: closeSide, quantity }, input);
-		if (weight === 0 && !position.isZero() && isTooSmallToClose(closeQuantity)) {
+		if (weight === 0 && !position.isZero() && isDust(instrumentId, position, input)) {
 			dust.add(instrumentId);
 		}
 		if (gap.lt(instrument.lotSize)) {

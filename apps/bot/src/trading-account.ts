@@ -18,8 +18,8 @@ import { migrate, SqlAccountStore, SqlPaperStore } from "./sql-stores.ts";
 
 /** Time between equity checks, in milliseconds. */
 const TICK_INTERVAL_MS = 300_000;
-/** Set while an engaged kill switch still has to cancel the opening orders. */
-const CANCELLATION_KEY = "cancellation-pending";
+/** Set while a stop still has to cancel the opening orders and start its flatten. */
+const PENDING_STOP_KEY = "cancellation-pending";
 const NEXT_TICK_KEY = "next-tick-at";
 const RECENT_ORDER_COUNT = 20;
 
@@ -57,6 +57,8 @@ export class TradingAccount extends DurableObject<Env> {
 	readonly #store: SqlAccountStore;
 	readonly #exchange: PaperExchange;
 	readonly #engine: AccountEngine;
+	/** Identifies the newest stop command since the start of this object. */
+	#lastStopId: string | null = null;
 	#queue: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState, env: Env) {
@@ -106,8 +108,8 @@ export class TradingAccount extends DurableObject<Env> {
 	}
 
 	override async alarm(): Promise<void> {
-		if (this.ctx.storage.kv.get<boolean>(CANCELLATION_KEY)) {
-			await this.#finishCancellation();
+		if (this.ctx.storage.kv.get<boolean>(PENDING_STOP_KEY)) {
+			await this.#finishStop();
 			return;
 		}
 		const nextTickAt = Date.now() + TICK_INTERVAL_MS;
@@ -158,18 +160,21 @@ export class TradingAccount extends DurableObject<Env> {
 	 */
 	async engageKillSwitch(reason: string): Promise<void> {
 		this.#engine.engageKillSwitch(reason);
-		this.ctx.storage.kv.put(CANCELLATION_KEY, true);
-		await this.ctx.storage.setAlarm(Date.now());
+		this.#lastStopId = crypto.randomUUID();
+		await this.#scheduleStop();
 	}
 
 	/**
 	 * Waits for a tick in progress, and cancels the opening orders that the alarm has not canceled
-	 * yet. Does nothing else when the switch was engaged or the drawdown limit was hit during that
-	 * wait, because the owner did not know about it.
+	 * yet. Ends an open flatten. Does nothing else when a stop was commanded or the drawdown limit was
+	 * hit during that wait, because the release was not meant for it.
 	 */
 	async releaseKillSwitch(reason: string): Promise<void> {
-		const readStop = () =>
-			JSON.stringify([this.#store.getKillSwitch(), this.#store.getDrawdown()?.limitHit ?? false]);
+		const readStop = () => {
+			const { flatten: _flatten, ...killSwitch } = this.#store.getKillSwitch();
+			const isLimitHit = this.#store.getDrawdown()?.limitHit ?? false;
+			return JSON.stringify([this.#lastStopId, killSwitch, isLimitHit]);
+		};
 		const requestedFor = readStop();
 		await this.#serialize(async () => {
 			if (this.#store.getKillSwitch().engaged) {
@@ -183,32 +188,52 @@ export class TradingAccount extends DurableObject<Env> {
 		});
 	}
 
+	/**
+	 * Engages the kill switch and returns once the flatten is stored. The alarm, stored in the same
+	 * write, then starts to sell, and every tick continues until only dust is left. While a flatten is
+	 * open, this only stops a release that is still waiting.
+	 */
 	async flatten(reason: string): Promise<void> {
-		this.#engine.engageKillSwitch(reason);
-		await this.#serialize(async () => this.#engine.flatten());
+		const isNew = this.#engine.requestFlatten(reason);
+		this.#lastStopId = crypto.randomUUID();
+		if (isNew) {
+			await this.#scheduleStop();
+		}
+	}
+
+	async #scheduleStop(): Promise<void> {
+		this.ctx.storage.kv.put(PENDING_STOP_KEY, true);
+		await this.ctx.storage.setAlarm(Date.now());
 	}
 
 	/**
-	 * Cancels the opening orders, then puts the alarm back to the next tick. It does not tick itself,
-	 * because the drawdown limit relies on equity readings that are a full interval apart. A failed
-	 * cancellation is repeated by that tick.
+	 * Cancels the opening orders and starts an open flatten, then puts the alarm back to the next
+	 * tick. It does not tick itself, because the drawdown limit relies on equity readings that are a
+	 * full interval apart. That tick repeats what failed.
 	 */
-	async #finishCancellation(): Promise<void> {
+	async #finishStop(): Promise<void> {
 		await this.#serialize(async () => {
-			try {
-				if (this.#store.getKillSwitch().engaged) {
-					await this.#engine.cancelOpeningOrders();
-				}
-			} catch (error) {
-				console.error({
-					message: "cancel-opening-orders-failed",
-					accountId: this.#config.id,
-					error: String(error),
-				});
+			if (this.#store.getKillSwitch().engaged) {
+				await this.#tryStep("cancel-opening-orders", async () =>
+					this.#engine.cancelOpeningOrders(),
+				);
+				await this.#tryStep("flatten", async () => this.#engine.continueFlatten());
 			}
-			this.ctx.storage.kv.delete(CANCELLATION_KEY);
+			this.ctx.storage.kv.delete(PENDING_STOP_KEY);
 			await this.ctx.storage.setAlarm(this.ctx.storage.kv.get<number>(NEXT_TICK_KEY) ?? Date.now());
 		});
+	}
+
+	async #tryStep(name: string, step: () => Promise<void>): Promise<void> {
+		try {
+			await step();
+		} catch (error) {
+			console.error({
+				message: `${name}-failed`,
+				accountId: this.#config.id,
+				error: String(error),
+			});
+		}
 	}
 
 	/** Runs tasks one at a time, because other events can interleave at every await. */

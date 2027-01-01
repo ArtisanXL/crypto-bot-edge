@@ -72,6 +72,12 @@ async function startTick(): Promise<void> {
 	await runInDurableObject(getAccount(), async (instance) => instance.ensureRunning());
 }
 
+async function waitForFlatten(): Promise<void> {
+	await vi.waitFor(async () => {
+		expect((await callAccount("GET", "status")).killSwitch.flatten).toBeUndefined();
+	}, 4000);
+}
+
 describe("trading account", () => {
 	it("trades on the alarm, survives eviction and obeys the kill switch", async () => {
 		const account = exports.TradingAccount.getByName("paper-demo");
@@ -97,9 +103,11 @@ describe("trading account", () => {
 		expect(recovered.latestCycle).toEqual(traded.latestCycle);
 		expect(recovered.recentOrders).toEqual(traded.recentOrders);
 
-		const flat = await callAccount("POST", "flatten");
+		expect((await callAccount("POST", "flatten")).killSwitch.engaged).toBe(true);
+		await waitForFlatten();
+		const flat = await callAccount("GET", "status");
 		expect(flat.positions).toEqual({});
-		expect(flat.killSwitch.engaged).toBe(true);
+		expect(flat.nextTickAt).toBe(recovered.nextTickAt);
 
 		await evictDurableObject(account);
 		expect((await callAccount("GET", "status")).killSwitch.engaged).toBe(true);
@@ -181,6 +189,17 @@ function holdQuotes(readyCount: number): { held: () => Promise<void>; resume: ()
 			isResumed = true;
 		},
 	};
+}
+
+async function tradeOnce(): Promise<TradingAccountStatus> {
+	await resetAccount();
+	await startTick();
+	await vi.waitFor(async () => {
+		expect((await callAccount("GET", "status")).lastTick).not.toBeNull();
+	});
+	const status = await callAccount("GET", "status");
+	expect(Object.keys(status.positions)).toHaveLength(3);
+	return status;
 }
 
 describe("control calls and status during trouble", () => {
@@ -348,6 +367,119 @@ describe("control calls and status during trouble", () => {
 		expect((await callAccount("GET", "status")).lastTick?.error).toContain("unavailable");
 		expect((await callAccount("POST", "engage-kill-switch")).killSwitch.engaged).toBe(true);
 		expect((await callAccount("POST", "release-kill-switch")).killSwitch.engaged).toBe(false);
+	});
+
+	it("accepts a flatten without prices, shows it, and finishes it after an eviction", async () => {
+		const before = await tradeOnce();
+		const getQuotes = vi
+			.spyOn(SyntheticMarketData.prototype, "getQuotes")
+			.mockRejectedValue(new Error("unavailable"));
+		const requested = await callAccount("POST", "flatten");
+		expect(requested.killSwitch).toMatchObject({
+			engaged: true,
+			flatten: { requestedAt: requested.killSwitch.changedAt },
+		});
+		await vi.waitFor(async () => {
+			expect(getQuotes).toHaveBeenCalled();
+			expect((await callAccount("GET", "status")).nextTickAt).toBe(before.nextTickAt);
+		});
+
+		const repeated = await callAccount("POST", "flatten");
+		expect(repeated.killSwitch).toEqual(requested.killSwitch);
+		expect(repeated.nextTickAt).toBe(before.nextTickAt);
+		expect(repeated.positions).toEqual(before.positions);
+
+		await evictDurableObject(getAccount());
+		getQuotes.mockRestore();
+		await runDurableObjectAlarm(getAccount());
+		const flat = await callAccount("GET", "status");
+		expect(flat.positions).toEqual({});
+		expect(flat.killSwitch.engaged).toBe(true);
+		expect(flat.killSwitch.flatten).toBeUndefined();
+	});
+
+	it.each(["tick", "release"])(
+		"sells the others while one coin has no quote, then ends with a %s after an eviction",
+		async (end) => {
+			const { nextTickAt, positions } = await tradeOnce();
+			const getQuotes = SyntheticMarketData.prototype.getQuotes;
+			const spy = vi
+				.spyOn(SyntheticMarketData.prototype, "getQuotes")
+				.mockImplementation(async function (this: SyntheticMarketData, instrumentIds) {
+					return getQuotes.call(
+						this,
+						instrumentIds.filter((id) => id !== "BTC-USDT"),
+					);
+				});
+			await callAccount("POST", "flatten");
+			const unsold = { "BTC-USDT": positions["BTC-USDT"] };
+			await vi.waitFor(async () => {
+				const status = await callAccount("GET", "status");
+				expect(status.positions).toEqual(unsold);
+				expect(status.killSwitch.flatten).toBeDefined();
+				expect(status.nextTickAt).toBe(nextTickAt);
+			});
+
+			await evictDurableObject(getAccount());
+			spy.mockRestore();
+			if (end === "release") {
+				await callAccount("POST", "release-kill-switch");
+			}
+			await runDurableObjectAlarm(getAccount());
+			const ended = await callAccount("GET", "status");
+			expect(ended.killSwitch.flatten).toBeUndefined();
+			expect(ended.killSwitch.engaged).toBe(end === "tick");
+			expect(ended.positions).toEqual(end === "tick" ? {} : unsold);
+		},
+	);
+
+	it("starts a flatten that arrives while an earlier stop is carried out", async () => {
+		await tradeOnce();
+		let isResumed = false;
+		const getOpenOrders = vi
+			.spyOn(PaperExchange.prototype, "getOpenOrders")
+			.mockImplementation(async () => {
+				await until(() => isResumed);
+				return [];
+			});
+		await callAccount("POST", "engage-kill-switch");
+		await vi.waitFor(() => {
+			expect(getOpenOrders).toHaveBeenCalled();
+		});
+		await runInDurableObject(getAccount(), async (instance) => {
+			isResumed = true;
+			await instance.flatten("owner");
+		});
+		await waitForFlatten();
+		expect((await callAccount("GET", "status")).positions).toEqual({});
+	});
+
+	it("does not let a waiting release cancel a flatten that is requested again", async () => {
+		await tradeOnce();
+		vi.spyOn(SyntheticMarketData.prototype, "getQuotes").mockRejectedValue(
+			new Error("unavailable"),
+		);
+		await callAccount("POST", "flatten");
+		await runInDurableObject(getAccount(), async (instance) => {
+			await Promise.all([instance.releaseKillSwitch("early"), instance.flatten("again")]);
+		});
+		const { killSwitch } = await callAccount("GET", "status");
+		expect(killSwitch).toMatchObject({ engaged: true, flatten: {} });
+	});
+
+	it("releases although the flatten finishes while the release waits", async () => {
+		await tradeOnce();
+		const { held, resume } = holdQuotes(0);
+		await callAccount("POST", "flatten");
+		await held();
+		await runInDurableObject(getAccount(), async (instance) => {
+			const release = instance.releaseKillSwitch("owner");
+			resume();
+			await release;
+		});
+		const released = await callAccount("GET", "status");
+		expect(released.killSwitch.engaged).toBe(false);
+		expect(released.positions).toEqual({});
 	});
 
 	it("shows no equity, instead of failing, when a position has no last price", async () => {

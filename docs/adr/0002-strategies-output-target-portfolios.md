@@ -13,7 +13,7 @@ Targets alone cannot tell a change of mind from drift. A trend basket must trade
 - The engine stores an executed count per instrument: the number of long models last traded to. While the current count differs, the change is pending, and the planner trades to the current target regardless of the drift band.
 - The executed count changes only when an order that reaches the target fills completely, or when the position is already within one lot of the target. It is saved together with that order or cycle. Blocked, expired, partial and below-minimum orders leave the change pending.
 - Without a pending change, a gap trades only when it is above the drift band, a fraction of the target. The band defaults to 0, which trades every gap as before. A zero target always closes.
-- When an order is still unresolved while the next cycle is planned, the position is uncertain. The executed count becomes unknown, which keeps the change pending for one more cycle, and a late fill of the older order does not set it.
+- When an order is still unresolved while the next cycle is planned, the position is uncertain. The executed count becomes unknown, which keeps the change pending for one more cycle, and a late fill of the older order does not set it. The sale of a flatten is the exception: whenever it fills completely, it sets the count to 0.
 
 A strategy that returns no counts has no pending changes, and only the band applies.
 
