@@ -4,7 +4,7 @@ import type { AccountSnapshot, Exchange, OrderReport } from "./exchange.ts";
 import type { Candle, Instrument, MarketData, Quote } from "./market.ts";
 import { isFreshQuote, isValidQuote, midPrice } from "./market.ts";
 import type { PlanInput } from "./planner.ts";
-import { planTrades } from "./planner.ts";
+import { isDust, planTrades } from "./planner.ts";
 import type { RiskDay } from "./risk.ts";
 import { evaluateOrder, markDrawdown, markRiskDay, readEquity } from "./risk.ts";
 import type {
@@ -51,7 +51,7 @@ export interface EngineDependencies {
 interface CyclePlanning extends Pick<PlanInput, "minTradeWeight" | "driftBand" | "frozen"> {
 	/**
 	 * An instrument that is left out has 0. Undefined for a rebalance of a strategy without trend
-	 * models; a flatten always sets every count to 0.
+	 * models. A flatten has an empty map, so that every sale sets its count to 0.
 	 */
 	longModelCounts: ReadonlyMap<string, number> | undefined;
 	/** Instruments that enter the universe in this cycle. Their executed count starts at 0. */
@@ -169,8 +169,9 @@ function countsAfterPlanning(input: {
 /**
  * Runs one trading account. Backtest, paper and live all use this class.
  *
- * `tick`, `cancelOpeningOrders`, `releaseKillSwitch`, `flatten` and `markDelisted` must never
- * overlap; the host serializes them. `engageKillSwitch` is synchronous and may be called while a tick is in progress.
+ * `tick`, `cancelOpeningOrders`, `releaseKillSwitch`, `continueFlatten` and `markDelisted` must never
+ * overlap; the host serializes them. `engageKillSwitch` and `requestFlatten` are synchronous and may
+ * be called while a tick is in progress.
  */
 export class AccountEngine {
 	readonly #deps: EngineDependencies;
@@ -223,7 +224,11 @@ export class AccountEngine {
 		if (!wasEngaged && store.getKillSwitch().engaged) {
 			await this.#tryCancelOpeningOrders();
 		}
-		await this.#executePlannedOrders();
+		if (store.getKillSwitch().flatten) {
+			await this.continueFlatten();
+		} else {
+			await this.#executePlannedOrders();
+		}
 		await this.#decide();
 	}
 
@@ -235,18 +240,48 @@ export class AccountEngine {
 		this.#checkDrawdown(await this.#loadView());
 	}
 
+	/** An open flatten stays open. */
 	engageKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
-		store.setKillSwitch({ engaged: true, reason, changedAt: clock.now() });
+		const { flatten } = store.getKillSwitch();
+		store.setKillSwitch({
+			engaged: true,
+			reason,
+			changedAt: clock.now(),
+			...(flatten && { flatten }),
+		});
 		this.#record("kill-switch-engaged", { reason });
 	}
 
 	/**
-	 * After a breach of the drawdown limit, the next valid reading becomes the new peak. Orders of a
-	 * flatten that still wait expire, so that none of them fills later.
+	 * Engages the kill switch and stores that every position must be closed. The next ticks sell
+	 * until only dust is left; `continueFlatten` starts at once. Returns false, and changes nothing,
+	 * while a flatten is already open.
+	 */
+	requestFlatten(reason: string): boolean {
+		const { store, clock } = this.#deps;
+		if (store.getKillSwitch().flatten) {
+			return false;
+		}
+		const requestedAt = clock.now();
+		store.setKillSwitch({
+			engaged: true,
+			reason,
+			changedAt: requestedAt,
+			flatten: { requestedAt },
+		});
+		this.#record("kill-switch-engaged", { reason });
+		this.#record("flatten-requested", { reason });
+		return true;
+	}
+
+	/**
+	 * After a breach of the drawdown limit, the next valid reading becomes the new peak. Ends an open
+	 * flatten, and its orders that still wait expire, so that none of them fills later.
 	 */
 	releaseKillSwitch(reason: string): void {
 		const { store, clock } = this.#deps;
+		const { flatten } = store.getKillSwitch();
 		if (store.getDrawdown()?.limitHit) {
 			store.setDrawdown(null);
 		}
@@ -258,6 +293,9 @@ export class AccountEngine {
 			);
 		store.setKillSwitch({ engaged: false, reason, changedAt: clock.now() }, expired);
 		this.#record("kill-switch-released", { reason });
+		if (flatten) {
+			this.#record("flatten-canceled", { requestedAt: flatten.requestedAt });
+		}
 		for (const order of expired) {
 			this.#recordOrderUpdate(order);
 		}
@@ -285,28 +323,101 @@ export class AccountEngine {
 		}
 	}
 
-	/** Closes every position. The kill switch must be engaged first, so nothing reopens. */
-	async flatten(): Promise<void> {
+	/**
+	 * Sells every position with a fresh quote, and ends the open flatten once only dust is left and
+	 * no order can change a position anymore. Does nothing without an open flatten.
+	 */
+	async continueFlatten(): Promise<void> {
 		const { store, clock } = this.#deps;
-		if (!store.getKillSwitch().engaged) {
-			throw new Error("Flatten requires an engaged kill switch");
+		if (!store.getKillSwitch().flatten) {
+			return;
 		}
-		await this.cancelOpeningOrders();
-		const createdAt = clock.now();
-		await this.#planCycle(
-			{ id: `flatten:${createdAt}`, kind: "flatten", candleOpenTime: null, targets: {}, createdAt },
-			{
-				minTradeWeight: new Decimal(0),
-				driftBand: new Decimal(0),
-				frozen: new Set(),
-				longModelCounts: new Map(),
-				entrants: new Set(),
-				candleErrors: new Map(),
-			},
-			await this.#loadView(),
-			{},
-		);
+		const view = await this.#loadView();
+		const { sellable } = this.#classifyPositions(view);
+		if (sellable.size > 0) {
+			const createdAt = clock.now();
+			await this.#planCycle(
+				{
+					id: `flatten:${createdAt}`,
+					kind: "flatten",
+					candleOpenTime: null,
+					targets: {},
+					createdAt,
+				},
+				{
+					minTradeWeight: new Decimal(0),
+					driftBand: new Decimal(0),
+					frozen: new Set([...view.snapshot.positions.keys()].filter((id) => !sellable.has(id))),
+					longModelCounts: new Map(),
+					entrants: new Set(),
+					candleErrors: new Map(),
+				},
+				view,
+				{},
+			);
+		}
 		await this.#executePlannedOrders();
+		await this.#finishFlatten();
+	}
+
+	async #finishFlatten(): Promise<void> {
+		const { store } = this.#deps;
+		const view = await this.#loadView();
+		const { dust } = this.#classifyPositions(view);
+		const { flatten, ...killSwitch } = store.getKillSwitch();
+		if (
+			flatten &&
+			dust.size === view.snapshot.positions.size &&
+			store.getOrdersByStatus(["planned", ...UNRESOLVED_STATUSES]).length === 0
+		) {
+			store.setKillSwitch(killSwitch);
+			this.#record("flatten-finished", { requestedAt: flatten.requestedAt, dust: [...dust] });
+		}
+	}
+
+	/**
+	 * Which positions a flatten can sell now, and which it leaves as dust. Dust is valued at the mid
+	 * price, so that a bid that is only briefly low does not end the flatten. One without a fresh
+	 * quote is in neither set, unless it is smaller than one lot, and so is one whose sale is still on
+	 * its way.
+	 */
+	#classifyPositions(view: AccountView): { sellable: Set<string>; dust: Set<string> } {
+		const { config, store } = this.#deps;
+		const quotes = this.#freshQuotes(view);
+		const prices = new Map([...quotes].map(([id, quote]) => [id, midPrice(quote)]));
+		const onTheirWay = new Set(
+			store
+				.getOrdersByStatus(["planned", ...UNRESOLVED_STATUSES])
+				.filter(isFlattenOrder)
+				.map(({ instrumentId }) => instrumentId),
+		);
+		const sellable = new Set<string>();
+		const dust = new Set<string>();
+		for (const [id, position] of view.snapshot.positions) {
+			if (!view.instruments.has(id) || onTheirWay.has(id)) {
+				continue;
+			}
+			const { instruments } = view;
+			const { slippageRate } = config.paper;
+			if (isDust(id, position, { instruments, quotes: new Map(), prices, slippageRate })) {
+				dust.add(id);
+			} else if (
+				quotes.has(id) &&
+				!isDust(id, position, { instruments, quotes, prices, slippageRate })
+			) {
+				sellable.add(id);
+			}
+		}
+		return { sellable, dust };
+	}
+
+	#freshQuotes({ quotes }: AccountView): Map<string, Quote> {
+		const { config, clock } = this.#deps;
+		return new Map(
+			[...quotes].filter(([, quote]) =>
+				isFreshQuote(quote, clock.now(), config.risk.maxQuoteAgeMs),
+			),
+		);
 	}
 
 	/** A failure must not keep the rest of the tick from reducing positions. The next tick retries. */
@@ -646,7 +757,8 @@ export class AccountEngine {
 		const knownDust = new Set(store.getLatestCycle()?.dust);
 		const frozenDust = [...knownDust].filter((id) => planning.frozen.has(id));
 		const cycle: CycleRecord = { ...cycleToPlan, dust: [...plan.dust, ...frozenDust] };
-		const orders = await Promise.all(
+		const isFlattenCycle = cycle.kind === "flatten";
+		const plannedOrders = await Promise.all(
 			plan.trades.map(async (trade): Promise<OrderRecord> => ({
 				clientOrderId: await createClientOrderId([
 					config.id,
@@ -666,15 +778,17 @@ export class AccountEngine {
 				fee: "0",
 				...(longModelCounts &&
 					trade.reachesTarget &&
-					!uncertain.has(trade.instrumentId) && {
+					(isFlattenCycle || !uncertain.has(trade.instrumentId)) && {
 						executedCount: longModelCounts.get(trade.instrumentId) ?? 0,
 					}),
 				createdAt: cycle.createdAt,
 				updatedAt: cycle.createdAt,
 			})),
 		);
-		const superseded = store
-			.getOrdersByStatus(["planned"])
+		const waitsForFlatten = !isFlattenCycle && store.getKillSwitch().flatten !== undefined;
+		const orders = waitsForFlatten ? [] : plannedOrders;
+		const superseded = (waitsForFlatten ? [] : store.getOrdersByStatus(["planned"]))
+			.filter((order) => !isFlattenCycle || !isFlattenOrder(order))
 			.map((order) => this.#withChanges(order, { status: "expired", reason: "superseded" }));
 		const isOnTarget = (id: string) =>
 			plan.onTarget.has(id) ||
@@ -696,7 +810,7 @@ export class AccountEngine {
 			orderCount: orders.length,
 			changesBelowMinimum: [...plan.belowMinimum].filter((id) => pending.has(id)),
 		});
-		for (const instrumentId of planning.frozen) {
+		for (const instrumentId of isFlattenCycle ? [] : planning.frozen) {
 			const error = candleErrors.get(instrumentId);
 			this.#record("instrument-frozen", {
 				cycleId: cycle.id,
@@ -719,6 +833,9 @@ export class AccountEngine {
 				continue;
 			}
 			const view = await this.#loadView();
+			if (isFlattenOrder(order) && !this.#freshQuotes(view).has(order.instrumentId)) {
+				continue;
+			}
 			const quantity = new Decimal(order.quantity);
 			const verdict = evaluateOrder(
 				{
@@ -844,14 +961,17 @@ export class AccountEngine {
 		return updated;
 	}
 
-	/** An order of an earlier cycle must not replace a count set by a later cycle. */
+	/**
+	 * An order of an earlier cycle must not replace a count set by a later cycle, except a sale of a
+	 * flatten, because nothing is held after it.
+	 */
 	#countsAfterFill(order: OrderRecord): ExecutedCounts | undefined {
 		const { store } = this.#deps;
 		if (
 			order.executedCount === undefined ||
 			order.status !== "filled" ||
 			new Decimal(order.filledQuantity).lt(order.quantity) ||
-			order.cycleId !== store.getLatestCycle()?.id
+			(!isFlattenOrder(order) && order.cycleId !== store.getLatestCycle()?.id)
 		) {
 			return undefined;
 		}

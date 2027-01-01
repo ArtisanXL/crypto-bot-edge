@@ -312,8 +312,8 @@ describe("a changed strategy", () => {
 	it("does not decide a candle again after a flatten", async () => {
 		const { engine, createEngine, store, statuses } = setUp();
 		await engine.tick();
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		engine.releaseKillSwitch("test");
 		await createEngine({ version: "2" }).tick();
 		expect([...store.cycles.values()].map(({ kind }) => kind)).toEqual(["rebalance", "flatten"]);
@@ -421,8 +421,8 @@ describe("strategy state and history", () => {
 	it("keeps the state through a flatten", async () => {
 		const { decideAfterDays, engine } = setUpHistory();
 		await decideAfterDays(0);
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		expect((await decideAfterDays(1))?.state).toBe(1);
 	});
 
@@ -582,11 +582,11 @@ describe("an order that was never sent", () => {
 	);
 
 	it("never fills a waiting flatten order after the release of the kill switch", async () => {
-		const { engine, marketData, exchange, store, tickAfter } = setUpBot();
+		const { engine, exchange, store, failQuotesDuringSubmission, tickAfter } = setUpBot();
 		await tickAfter(0);
-		marketData.withoutQuote = ["BTC-USDT"];
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		failQuotesDuringSubmission("BTC-USDT");
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		const [waiting] = store.getOrdersByStatus(["planned"]);
 		expect(waiting?.instrumentId).toBe("BTC-USDT");
 
@@ -596,7 +596,7 @@ describe("an order that was never sent", () => {
 			type: "order-updated",
 			data: { clientOrderId: waiting?.clientOrderId, status: "expired" },
 		});
-		marketData.withoutQuote = [];
+		exchange.onSubmit = () => {};
 		await tickAfter(300_000);
 		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT"]);
 	});
@@ -667,9 +667,8 @@ describe("kill switch", () => {
 	it("flattens every position and does not reopen on the next candle", async () => {
 		const { engine, exchange, clock } = setUp();
 		await engine.tick();
-		await expect(engine.flatten()).rejects.toThrow("engaged kill switch");
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		expect((await exchange.getSnapshot()).positions.size).toBe(0);
 
 		clock.time += DAY_MS;
@@ -1167,10 +1166,10 @@ describe("a missing quote", () => {
 		const { engine, marketData, exchange, statuses } = setUp();
 		await engine.tick();
 		marketData.withoutQuote = ["BTC-USDT"];
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		expect([...(await exchange.getSnapshot()).positions.keys()]).toEqual(["BTC-USDT"]);
-		expect(statuses().slice(3)).toEqual(["rejected", "filled", "filled"]);
+		expect(statuses().slice(3)).toEqual(["filled", "filled"]);
 	});
 
 	it("forgets the price of an instrument that is neither held nor in the universe", async () => {
@@ -1426,8 +1425,8 @@ describe("a change in the number of long models", () => {
 	it("starts again from 0 after a flatten", async () => {
 		const { engine, decideNextDay, trades, executedCount } = setUpCounts();
 		await decideNextDay(6);
-		engine.engageKillSwitch("test");
-		await engine.flatten();
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
 		expect(executedCount()).toBe(0);
 		engine.releaseKillSwitch("test");
 		await decideNextDay(6);
@@ -1619,6 +1618,211 @@ describe("a fill that is found later", () => {
 		await decideNextDay(9);
 		expect(await position()).toBe("9");
 		expect(executedCount()).toBe(9);
+	});
+});
+
+const heldIds = async ({ exchange }: ReturnType<typeof setUpBot>) => [
+	...(await exchange.getSnapshot()).positions.keys(),
+];
+const eventTypes = ({ store }: ReturnType<typeof setUpBot>) =>
+	store.events.map(({ type }) => type).filter((type) => type.startsWith("flatten-"));
+
+describe("an open flatten", () => {
+	it.each(["withOldQuote", "withoutQuote"] as const)(
+		"sells the others at once and a coin without a fresh quote later, across a cycle (%s)",
+		async (problem) => {
+			const bot = setUpBot();
+			const { engine, marketData, store, tickAfter } = bot;
+			await tickAfter(0);
+			marketData[problem] = ["BTC-USDT"];
+			engine.requestFlatten("test");
+			await tickAfter(300_000);
+			expect(await heldIds(bot)).toEqual(["BTC-USDT"]);
+			expect(store.getExecutedCounts()).toEqual({
+				"BTC-USDT": 1,
+				"ETH-USDT": 0,
+				"SOL-USDT": 0,
+			});
+
+			const orders = [...store.orders.values()];
+			await tickAfter(DAY_MS + WAIT_MS);
+			expect(store.getLatestCycle()).toMatchObject({
+				kind: "rebalance",
+				candleOpenTime: Date.UTC(2026, 0, 2),
+			});
+			expect(store.getStrategyState()?.lastCandleTimes["ETH-USDT"]).toBe(Date.UTC(2026, 0, 2));
+			expect([...store.orders.values()]).toEqual(orders);
+			expect(eventTypes(bot)).toEqual(["flatten-requested"]);
+
+			marketData[problem] = [];
+			await tickAfter(300_000);
+			expect(await heldIds(bot)).toEqual([]);
+			expect(store.getExecutedCounts()).toEqual({
+				"BTC-USDT": 0,
+				"ETH-USDT": 0,
+				"SOL-USDT": 0,
+			});
+			expect(store.getKillSwitch()).toEqual({
+				engaged: true,
+				reason: "test",
+				changedAt: START,
+			});
+			await tickAfter(300_000);
+			expect(eventTypes(bot)).toEqual(["flatten-requested", "flatten-finished"]);
+		},
+	);
+
+	it("keeps a sale that was not sent through a daily cycle, and then counts it as sold", async () => {
+		const bot = setUpBot();
+		const { engine, exchange, store, failQuotesDuringSubmission, tickAfter, submittedIds } = bot;
+		await tickAfter(0);
+		failQuotesDuringSubmission("BTC-USDT");
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		await tickAfter(DAY_MS);
+		expect(store.getLatestCycle()?.kind).toBe("rebalance");
+		expect(store.getOrdersByStatus(["planned"])).toMatchObject([{ instrumentId: "BTC-USDT" }]);
+
+		exchange.onSubmit = () => {};
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+		expect(store.getExecutedCounts()["BTC-USDT"]).toBe(0);
+		expect(new Set(submittedIds("BTC-USDT").slice(1)).size).toBe(1);
+		expect(eventTypes(bot)).toEqual(["flatten-requested", "flatten-finished"]);
+	});
+
+	it("plans no order when it is requested while a cycle is being decided", async () => {
+		const bot = setUpBot();
+		const { engine, model, marketData, store, tickAfter } = bot;
+		await tickAfter(0);
+		const getCandles = marketData.getCandles.bind(marketData);
+		vi.spyOn(marketData, "getCandles").mockImplementation(async (request) => {
+			if (!store.getKillSwitch().engaged) {
+				engine.requestFlatten("test");
+			}
+			return getCandles(request);
+		});
+		model.targets = new Map();
+		await tickAfter(DAY_MS);
+		expect(store.getLatestCycle()?.kind).toBe("rebalance");
+		expect(store.orders.size).toBe(3);
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+	});
+
+	it("sells nothing more after the release, which ends it in one write", async () => {
+		const bot = setUpBot();
+		const { engine, marketData, store, exchange, failQuotesDuringSubmission, tickAfter } = bot;
+		await tickAfter(0);
+		failQuotesDuringSubmission("BTC-USDT");
+		marketData.withoutQuote = ["ETH-USDT"];
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		const setKillSwitch = vi.spyOn(store, "setKillSwitch");
+		engine.releaseKillSwitch("owner");
+		expect(setKillSwitch.mock.calls).toMatchObject([
+			[{ engaged: false }, [{ instrumentId: "BTC-USDT", status: "expired" }]],
+		]);
+		expect(store.getKillSwitch().flatten).toBeUndefined();
+
+		exchange.onSubmit = () => {};
+		marketData.withoutQuote = [];
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual(["BTC-USDT", "ETH-USDT"]);
+		expect(eventTypes(bot)).toEqual(["flatten-requested", "flatten-canceled"]);
+	});
+
+	it("is not changed by a second request, and survives another stop", async () => {
+		const bot = setUpBot();
+		const { clock, engine, marketData, store, tickAfter } = bot;
+		await tickAfter(0);
+		marketData.withoutQuote = ["BTC-USDT"];
+		engine.requestFlatten("first");
+		await tickAfter(300_000);
+		const { events, orders, cycles } = structuredClone({
+			events: store.events,
+			orders: store.orders,
+			cycles: store.cycles,
+		});
+		const killSwitch = store.getKillSwitch();
+		clock.time += 1000;
+		engine.requestFlatten("second");
+		expect(store.getKillSwitch()).toEqual(killSwitch);
+		expect({ events: store.events, orders: store.orders, cycles: store.cycles }).toEqual({
+			events,
+			orders,
+			cycles,
+		});
+
+		engine.engageKillSwitch("third");
+		expect(store.getKillSwitch()).toMatchObject({
+			reason: "third",
+			flatten: { requestedAt: START },
+		});
+	});
+
+	it("waits for an unresolved buy and sells what it bought", async () => {
+		const bot = setUpBot();
+		const { engine, exchange, store, tickAfter } = bot;
+		exchange.hidesOutcome = true;
+		await tickAfter(0);
+		engine.requestFlatten("test");
+		await tickAfter(60_000);
+		expect(eventTypes(bot)).toEqual(["flatten-requested"]);
+		exchange.hidesOutcome = false;
+		await tickAfter(300_000);
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+		expect(eventTypes(bot)).toEqual(["flatten-requested", "flatten-finished"]);
+		expect(store.getExecutedCounts()).toEqual({ "BTC-USDT": 0 });
+	});
+
+	it("sells the rest after a partial fill", async () => {
+		const bot = setUpBot();
+		const { engine, exchange, tickAfter } = bot;
+		await tickAfter(0);
+		exchange.partialFill = "0.01";
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toHaveLength(3);
+		exchange.partialFill = null;
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+	});
+
+	it("does not take a position for dust because of one low bid", async () => {
+		const bot = setUpBot();
+		const { engine, marketData, tickAfter } = bot;
+		await tickAfter(0);
+		const getQuotes = marketData.getQuotes.bind(marketData);
+		const spy = vi
+			.spyOn(marketData, "getQuotes")
+			.mockImplementation(async (ids) =>
+				(await getQuotes(ids)).map((quote) => ({ ...quote, bid: new Decimal("0.01") })),
+			);
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toHaveLength(3);
+		spy.mockRestore();
+		await tickAfter(300_000);
+		expect(await heldIds(bot)).toEqual([]);
+	});
+
+	it("ends with dust, which needs a fresh quote to be told from a position", async () => {
+		const { engine, setMinimum, marketData, decideNextDay, store, clock } = setUpCounts();
+		await decideNextDay(1);
+		setMinimum(150);
+		marketData.withoutQuote = [COIN];
+		engine.requestFlatten("test");
+		await engine.continueFlatten();
+		expect(store.getKillSwitch().flatten).toEqual({ requestedAt: clock.time });
+		marketData.withoutQuote = [];
+		await engine.continueFlatten();
+		expect(store.getKillSwitch().flatten).toBeUndefined();
+		expect(store.events.at(-1)).toMatchObject({
+			type: "flatten-finished",
+			data: { requestedAt: clock.time, dust: [COIN] },
+		});
 	});
 });
 

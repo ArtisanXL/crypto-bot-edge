@@ -55,7 +55,7 @@ A candle whose full interval has passed in UTC. It is the only price history a s
 _Avoid_: Bar, current candle
 
 **Cycle**:
-One decision, for one closed candle, together with the orders planned from it. A flatten is also a cycle.
+One decision, for one closed candle, together with the orders planned from it. A flatten has a cycle each time it plans sales.
 _Avoid_: Run, rebalance job
 
 **Postponed decision**:
@@ -123,7 +123,7 @@ A state that cancels and blocks opening orders. The owner or the drawdown limit 
 _Avoid_: Emergency stop, pause
 
 **Flatten**:
-An owner command that engages the kill switch and then closes every position.
+An owner command that engages the kill switch and then closes every position. It stays open until only dust is left, or until the owner releases the kill switch.
 _Avoid_: Kill, liquidate, panic sell
 
 **Protective stop**:
