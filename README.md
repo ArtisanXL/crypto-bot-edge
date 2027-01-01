@@ -149,7 +149,7 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 | `GET /accounts` | List trading account ids |
 | `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders |
 | `POST /accounts/:id/engage-kill-switch` | Cancel and block opening orders. Positions stay open. |
-| `POST /accounts/:id/release-kill-switch` | Allow opening orders again. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
+| `POST /accounts/:id/release-kill-switch` | Allow opening orders again, and cancel what a flatten has not sold yet. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
 | `POST /accounts/:id/flatten` | Engage the kill switch and close every position |
 
 ## Risk limits
@@ -162,7 +162,7 @@ Trading accounts and their limits are configured in `apps/bot/src/accounts.ts`. 
 | `maxGrossExposure` | 100% | Largest sum of all positions, so no leverage |
 | `maxDailyLoss` | 3% | Fall in equity since the start of the UTC day that blocks opening orders until the next day |
 | `maxDrawdown` | 20% | Fall in equity from its peak that engages the kill switch until the owner releases it. A higher value is refused. |
-| `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order |
+| `maxQuoteAgeMs` | 30 seconds | Oldest price that may back an opening order, or that any order fills at on paper |
 | `maxUnpricedWeight` | 0% | Largest sum of positions without a fresh price, as a share of equity, before all opening orders stop |
 
 An account with the trend basket strategy (`trend-basket`) must set `maxUnpricedWeight` to 20%, `minTradeWeight` to 0 and `driftBand` to 20%. Any other value, defaults included, is refused.
@@ -171,7 +171,7 @@ A position without a fresh price counts toward the limits at its last stored pri
 
 The drawdown limit needs two checks in a row at or below it, and the peak rises only to a level that two checks in a row reached, so one bad price changes neither. The peak does not rise while a position has no fresh price. The status shows the peak and whether the limit was hit. A backtest records the first breach as `drawdownLimitHitAt` and trades on.
 
-A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position.
+A limit blocks only orders that open or enlarge a position. Orders that reduce one always pass, so a limit can never trap the account in a position. On paper they still wait for a fresh price, because nobody could trade at an old one.
 
 ## Deploy to Cloudflare
 
