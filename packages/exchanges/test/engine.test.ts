@@ -1276,9 +1276,23 @@ describe("a quote above the maximum spread", () => {
 
 		const flatten = await setUpHoldingSol();
 		flatten.marketData.fixedQuotes = { [SOL]: WIDE };
-		flatten.engine.engageKillSwitch("test");
-		await flatten.engine.flatten();
+		flatten.engine.requestFlatten("test");
+		await flatten.engine.continueFlatten();
 		expect(await flatten.held()).toEqual([]);
+	});
+
+	it("does not end a flatten by making a position look like dust", async () => {
+		const { engine, marketData, store, held, tickAfter } = await setUpHoldingSol();
+		marketData.fixedQuotes = { [SOL]: ["0.01", "0.05"] };
+		engine.requestFlatten("test");
+		await tickAfter(300_000);
+		expect(await held()).toEqual([SOL]);
+		expect(store.getKillSwitch().flatten).toBeDefined();
+
+		marketData.fixedQuotes = { [SOL]: AT_LIMIT };
+		await tickAfter(300_000);
+		expect(await held()).toEqual([]);
+		expect(store.getKillSwitch().flatten).toBeUndefined();
 	});
 
 	it.each<[string, (marketData: TestMarketData) => void]>([
@@ -1948,7 +1962,7 @@ describe("an open flatten", () => {
 	it("ends with dust, which needs a fresh quote to be told from a position", async () => {
 		const { engine, setMinimum, marketData, decideNextDay, store, clock } = setUpCounts();
 		await decideNextDay(1);
-		setMinimum(150);
+		setMinimum({ minNotional: new Decimal(150) });
 		marketData.withoutQuote = [COIN];
 		engine.requestFlatten("test");
 		await engine.continueFlatten();

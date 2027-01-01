@@ -377,14 +377,14 @@ export class AccountEngine {
 
 	/**
 	 * Which positions a flatten can sell now, and which it leaves as dust. Dust is valued at the mid
-	 * price, so that a bid that is only briefly low does not end the flatten. One without a fresh
-	 * quote is in neither set, unless it is smaller than one lot, and so is one whose sale is still on
-	 * its way.
+	 * price, or at its last price when the spread is above the maximum, so that a bid that is only
+	 * briefly low does not end the flatten. One without a fresh quote is in neither set, unless it is
+	 * smaller than one lot, and so is one whose sale is still on its way.
 	 */
 	#classifyPositions(view: AccountView): { sellable: Set<string>; dust: Set<string> } {
 		const { config, store } = this.#deps;
 		const quotes = this.#freshQuotes(view);
-		const prices = new Map([...quotes].map(([id, quote]) => [id, midPrice(quote)]));
+		const prices = new Map([...view.lastPrices].filter(([id]) => quotes.has(id)));
 		const onTheirWay = new Set(
 			store
 				.getOrdersByStatus(["planned", ...UNRESOLVED_STATUSES])
