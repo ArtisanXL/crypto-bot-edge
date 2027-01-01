@@ -5,7 +5,7 @@
 A crypto trading bot for Cloudflare Workers. Strategies say which portfolio they want to hold, and one shared engine turns that into risk-checked orders, with the same code in backtests and in paper trading.
 
 > [!IMPORTANT]
-> This is an early version. It trades simulated funds on made-up prices. There is no exchange connection and no live mode yet.
+> This is an early version. It trades simulated funds on made-up prices. A second account reads real OKX prices, but does not trade yet. There is no live mode.
 
 ## How it works
 
@@ -15,6 +15,13 @@ A crypto trading bot for Cloudflare Workers. Strategies say which portfolio they
 4. The **exchange** fills the order. Today that is a simulator with fees and slippage.
 
 On Cloudflare, each trading account is one Durable Object that owns its orders, positions, and risk state. It checks its equity every 5 minutes and decides once per closed candle. A cron trigger runs every 15 minutes and restarts any account that has stopped.
+
+Two accounts are configured in `apps/bot/src/accounts.ts`:
+
+| Account | Prices | What it does |
+|---|---|---|
+| `paper-demo` | Made up | Holds fixed weights of three coins with 10,000 simulated USDT |
+| `paper-trend-basket` | OKX spot, public data only | Waits. It will run the trend basket with 1,000 simulated USDT, but has no start day yet, so it makes no decision and no order. Until then it measures how old OKX's prices are and how often OKX refuses a request. |
 
 ## Quick start
 
@@ -149,10 +156,23 @@ Every request needs the header `Authorization: Bearer <API_TOKEN>`.
 | Request | Effect |
 |---|---|
 | `GET /accounts` | List trading account ids |
-| `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders. Reads only stored data, so it answers without market data. `lastPrices` shows the price behind each position, its time and its age, and `equity` uses these prices. It is `null` when a position has no last price. |
+| `GET /accounts/:id/status` | Equity, positions, risk state, latest cycle, recent orders. Reads only stored data, so it answers without market data. `lastPrices` shows the price behind each position, its time and its age, and `equity` uses these prices. It is `null` when a position has no last price. `marketData` names the source of the prices, and `isWaiting` is true for an account without a start day. `lastTick` and `dataQuality` are [described below](#data-quality). |
 | `POST /accounts/:id/engage-kill-switch` | Block opening orders, and cancel open ones right afterwards. Answers as soon as the block is stored, also while the bot is busy. Positions stay open. |
 | `POST /accounts/:id/release-kill-switch` | Allow opening orders again, once those from before the stop are canceled, and cancel what a flatten has not sold yet. After a drawdown stop, the peak starts again from the next equity reading. Skipped when a new stop arrives while the release waits for a running check. |
 | `POST /accounts/:id/flatten` | Engage the kill switch and sell every position. Answers as soon as the request is stored, also without prices. Each coin is sold once it has a fresh price, over as many checks and days as that takes, until only amounts too small to sell are left. Meanwhile the status shows `killSwitch.flatten`, and daily decisions plan no order. Repeating the request changes nothing, and releasing the kill switch ends it. |
+
+### Data quality
+
+Every 5-minute check, called a tick, stores whether it was good: it finished without an error, and prices were fresh for at least 80% of the value of the holdings or, without holdings, for at least half of the coins that the account may hold. A price above `maxSpread` counts as not fresh here too. While there are no such coins yet, a loaded price list is enough. `lastTick` shows the newest tick, and `dataQuality` covers the ticks of the last 7 days:
+
+| Field | Meaning |
+|---|---|
+| `since`, `tickCount`, `goodTickCount` | End of the oldest tick included, all ticks, and the good ones |
+| `requests` | Requests `sent` to OKX, every retry included, those `refused` because of too many requests, and those that `failed` for another reason |
+| `refusedShare` | Refused requests as a share of all, or `null` without a request |
+| `quoteAges` | Age of the prices when they arrived, by OKX's own time, for the 50 coins with the largest volume of the last 24 hours that no exclusion list names. `staleShare` is the share that was older than `maxQuoteAgeMs`. Empty although ticks are good: OKX marks no coin as crypto, and no universe could be selected. |
+
+The account that reads OKX also logs each tick as `tick-measured`. While OKX is down, its ticks fail, and the next one still follows 5 minutes after the last. Status and the kill switch keep answering at once. A release waits for the running tick, which can take about two minutes then.
 
 ## Risk limits
 

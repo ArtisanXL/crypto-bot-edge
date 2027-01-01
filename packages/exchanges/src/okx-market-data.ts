@@ -13,9 +13,12 @@ import {
 	intervalMs,
 	isValidQuote,
 	lastClosedOpenTime,
+	UNIVERSE_EXCLUSIONS,
 	ZERO,
 } from "@crypto-bot-edge/core";
 import { z } from "zod";
+import type { RequestCounts } from "./okx-rest.ts";
+import { OKX_EXCLUSIONS } from "./okx-exclusions.ts";
 import { OkxRest } from "./okx-rest.ts";
 import type { RecordedVolume } from "./recorded-market-data.ts";
 import { SharedAnswer } from "./shared-answer.ts";
@@ -23,6 +26,8 @@ import { SharedAnswer } from "./shared-answer.ts";
 const MAX_PAGE_SIZE = 300;
 const QUOTES_MAX_AGE_MS = 5000;
 const INSTRUMENTS_MAX_AGE_MS = DAY_MS;
+/** Number of instruments whose quote ages are measured. */
+const MEASURED_COUNT = 50;
 const QUOTE_ASSET = "USDT";
 /** `instCategory` of cryptocurrencies. Stocks, commodities, currencies and bonds have others. */
 const CRYPTO_CATEGORY = "1";
@@ -69,6 +74,8 @@ const emptyPrice = z.literal("").transform(() => ZERO);
 const quotePrice = z.union([emptyPrice, decimalString.transform((value) => new Decimal(value))]);
 const tickerSchema = z.object({ bidPx: quotePrice, askPx: quotePrice, ts: time });
 
+const activitySchema = z.object({ ts: time, volCcy24h: decimalString.transform(Number) });
+
 const step = decimalString
 	.transform((value) => new Decimal(value))
 	.refine((value) => value.gt(0), "Expected a positive value");
@@ -82,6 +89,7 @@ const instrumentSchema = z.object({
 
 const stateSchema = z.object({ state: z.string().min(1) });
 const listingSchema = stateSchema.extend({ quoteCcy: z.string(), instCategory: z.string() });
+const measuredSchema = listingSchema.extend({ baseCcy: z.string() });
 const liveListingSchema = z.object({ baseCcy: z.string().min(1), listTime: time });
 
 function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
@@ -114,6 +122,14 @@ function parseInstrument(listed: Listed): Required<Instrument> {
 	};
 }
 
+function isCryptoListing({ quoteCcy, instCategory }: z.infer<typeof listingSchema>): boolean {
+	return quoteCcy === QUOTE_ASSET && instCategory === CRYPTO_CATEGORY;
+}
+
+function isExcluded(baseAsset: string): boolean {
+	return UNIVERSE_EXCLUSIONS.assets.has(baseAsset) || OKX_EXCLUSIONS.assets.has(baseAsset);
+}
+
 function isLiveState({ state }: { state: string }): boolean {
 	return state === "live";
 }
@@ -134,6 +150,17 @@ export interface OkxMarketDataOptions {
 	clock: Clock;
 }
 
+/** How OKX answered since the last measurement. */
+export interface OkxMeasurement {
+	requests: RequestCounts;
+	/**
+	 * Age of each quote when it arrived, in milliseconds by instrument id, for the 50 live USDT
+	 * instruments with the largest volume of the last 24 hours that OKX classifies as crypto and no
+	 * exclusion list names. Empty without new quotes, and while no such instrument is known.
+	 */
+	quoteAgesMs: Record<string, number>;
+}
+
 export interface AbortOptions {
 	/** Ends the call, with its running requests and its waits for a retry. */
 	signal?: AbortSignal | undefined;
@@ -148,6 +175,8 @@ export class OkxMarketData implements MarketData {
 	readonly #rest = new OkxRest();
 	readonly #tickers: SharedAnswer<ReadonlyMap<string, Listed>>;
 	readonly #instruments: SharedAnswer<ReadonlyMap<string, Listed>>;
+	/** When the newest quotes that were measured arrived, UTC epoch ms. */
+	#measuredQuotesTime: number | null = null;
 
 	constructor({ clock }: OkxMarketDataOptions) {
 		this.#clock = clock;
@@ -202,7 +231,7 @@ export class OkxMarketData implements MarketData {
 		for (const [instrumentId, listed] of await this.#instruments.get(signal)) {
 			const name = `instrument ${instrumentId}`;
 			const listing = parse(listingSchema, listed, name);
-			if (listing.quoteCcy !== QUOTE_ASSET || listing.instCategory !== CRYPTO_CATEGORY) {
+			if (!isCryptoListing(listing)) {
 				continue;
 			}
 			if (isLiveState(listing)) {
@@ -287,6 +316,31 @@ export class OkxMarketData implements MarketData {
 			throw new Error(`Unexpected candle times for ${instrumentId}`);
 		}
 		return page;
+	}
+
+	/** Sends no request, and never throws because of an unreadable entry. */
+	takeMeasurement(): OkxMeasurement {
+		const requests = this.#rest.takeCounts();
+		const tickers = this.#tickers.latest;
+		const instruments = this.#instruments.latest;
+		if (!tickers || !instruments || tickers.time === this.#measuredQuotesTime) {
+			return { requests, quoteAgesMs: {} };
+		}
+		this.#measuredQuotesTime = tickers.time;
+		const measured = [...tickers.answer].flatMap(([id, ticker]) => {
+			const listing = measuredSchema.safeParse(instruments.answer.get(id)).data;
+			const activity = activitySchema.safeParse(ticker).data;
+			const isMeasured =
+				listing && isCryptoListing(listing) && isLiveState(listing) && !isExcluded(listing.baseCcy);
+			return isMeasured && activity
+				? [{ id, volume: activity.volCcy24h, ageMs: tickers.time - activity.ts }]
+				: [];
+		});
+		const largest = measured.toSorted((a, b) => b.volume - a.volume).slice(0, MEASURED_COUNT);
+		return {
+			requests,
+			quoteAgesMs: Object.fromEntries(largest.map(({ id, ageMs }) => [id, ageMs])),
+		};
 	}
 
 	/** Returns every spot instrument by id. Single entries are checked when they are used. */

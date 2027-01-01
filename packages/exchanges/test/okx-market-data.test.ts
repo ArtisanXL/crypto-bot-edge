@@ -557,3 +557,99 @@ describe("aborting calls to OKX", () => {
 		await result;
 	});
 });
+
+const ticker = (instId: string, ageMs: number, volCcy24h: string) => ({
+	instId,
+	bidPx: "1",
+	askPx: "1.01",
+	volCcy24h,
+	ts: String(NOW - ageMs),
+});
+const listing = (instId: string, changes: Record<string, string> = {}) => ({
+	instId,
+	baseCcy: instId.split("-")[0],
+	quoteCcy: "USDT",
+	instCategory: "1",
+	state: "live",
+	...changes,
+});
+
+async function loadBoth(marketData: OkxMarketData): Promise<void> {
+	await runTimers(Promise.all([marketData.getQuotes([]), marketData.getInstruments([])]));
+}
+
+describe("measuring OKX", () => {
+	it("counts requests, and tells refused from failed ones", async () => {
+		server.replies.set(TICKERS, (_request, index) => {
+			const replies = [
+				okxError("50011", 429),
+				okxError("50011"),
+				okxError("50040"),
+				okxError("50026"),
+				new Response("bad gateway", { status: 502 }),
+				Response.json(tickers),
+			];
+			return replies[index] ?? Response.error();
+		});
+		const marketData = createMarketData();
+		await runTimers(marketData.getQuotes([]));
+
+		expect(marketData.takeMeasurement().requests).toEqual({ sent: 6, refused: 3, failed: 2 });
+		expect(marketData.takeMeasurement().requests).toEqual({ sent: 0, refused: 0, failed: 0 });
+	});
+
+	it("does not count a request that the caller ended as failed", async () => {
+		server.replies.set(TICKERS, noAnswer);
+		const marketData = createMarketData();
+		const controller = new AbortController();
+		const quotes = marketData.getQuotes([], { signal: controller.signal });
+		const settled = Promise.allSettled([quotes]);
+		await vi.advanceTimersByTimeAsync(10);
+		controller.abort();
+		await settled;
+
+		expect(marketData.takeMeasurement().requests).toEqual({ sent: 1, refused: 0, failed: 0 });
+	});
+
+	it("measures the age of the quotes when they arrived, once per answer", async () => {
+		server.replies.set(TICKERS, () =>
+			okxAnswer([ticker("BTC-USDT", 300, "900"), ticker("QUIET-USDT", 45_000, "100")]),
+		);
+		server.replies.set(INSTRUMENTS, () => okxAnswer([listing("BTC-USDT"), listing("QUIET-USDT")]));
+		const marketData = createMarketData();
+		await loadBoth(marketData);
+		vi.setSystemTime(Date.now() + 2000);
+
+		expect(marketData.takeMeasurement().quoteAgesMs).toEqual({
+			"BTC-USDT": 300,
+			"QUIET-USDT": 45_000,
+		});
+		expect(marketData.takeMeasurement().quoteAgesMs).toEqual({});
+	});
+
+	it("measures only the 50 live USDT coins with the largest volume that a universe may hold", async () => {
+		const ids = Array.from({ length: 52 }, (_, index) => `C${index}-USDT`);
+		const others = [
+			listing("USDC-USDT"),
+			listing("STETH-USDT"),
+			listing("STOCK-USDT", { instCategory: "3" }),
+			listing("HALT-USDT", { state: "suspend" }),
+			listing("ETH-BTC", { quoteCcy: "BTC" }),
+			{ instId: "BROKEN-USDT" },
+		];
+		server.replies.set(TICKERS, () =>
+			okxAnswer([
+				...ids.map((id, index) => ticker(id, 100, String(1000 + index * 1000))),
+				...others.map(({ instId }) => ticker(instId, 100, "99999999")),
+				{ instId: "C51-USDT", ts: "" },
+			]),
+		);
+		server.replies.set(INSTRUMENTS, () => okxAnswer([...ids.map((id) => listing(id)), ...others]));
+		const marketData = createMarketData();
+		await loadBoth(marketData);
+
+		expect(Object.keys(marketData.takeMeasurement().quoteAgesMs)).toEqual(
+			ids.slice(1, 51).toReversed(),
+		);
+	});
+});

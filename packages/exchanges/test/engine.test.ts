@@ -1996,3 +1996,33 @@ describe("invalid long-model counts", () => {
 		expect(store.cycles.size).toBe(0);
 	});
 });
+
+describe("a tick without decisions", () => {
+	it("marks the account to market, but saves no cycle and sends no order", async () => {
+		const { engine, exchange, store } = setUp();
+		expect(await engine.tick({ canDecide: false })).toEqual({ hasFreshPrices: true });
+		expect(store.cycles.size).toBe(0);
+		expect(exchange.submitted).toEqual([]);
+		expect(store.getRiskDay()).toMatchObject({ startEquity: "10000" });
+
+		await engine.tick();
+		expect(store.cycles.size).toBe(1);
+	});
+
+	it("continues an open flatten", async () => {
+		const { engine, exchange } = setUp();
+		await engine.tick();
+		engine.requestFlatten("owner");
+		await engine.tick({ canDecide: false });
+		expect((await exchange.getSnapshot()).positions.size).toBe(0);
+	});
+});
+
+describe("the prices of a tick", () => {
+	it("are not fresh when the quotes are old", async () => {
+		const { engine, marketData } = setUp();
+		expect(await engine.tick()).toEqual({ hasFreshPrices: true });
+		marketData.quoteDelayMs = 60_000;
+		expect(await engine.tick()).toEqual({ hasFreshPrices: false });
+	});
+});

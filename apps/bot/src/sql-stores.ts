@@ -16,6 +16,7 @@ import type {
 } from "@crypto-bot-edge/core";
 import { addDecisionEvent } from "@crypto-bot-edge/core";
 import type { PaperLedger, PaperOrder, PaperStore } from "@crypto-bot-edge/exchanges";
+import type { TickRecord } from "./tick-records.ts";
 
 /** Add new statements at the end. Never edit an applied one. */
 const MIGRATIONS = [
@@ -24,8 +25,11 @@ const MIGRATIONS = [
 	CREATE INDEX orders_by_status ON orders (status);
 	CREATE TABLE events (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL);
 	CREATE TABLE paper_orders (client_order_id TEXT PRIMARY KEY, body TEXT NOT NULL);`,
+	"CREATE TABLE ticks (seq INTEGER PRIMARY KEY, body TEXT NOT NULL);",
 ];
 
+/** Also read by earlier releases, which need its `time` and `error`. */
+const LAST_TICK_KEY = "last-tick";
 /** The first release kept unbound state under `strategy-state`, which a rollback still reads. */
 const STRATEGY_STATE_KEY = "bound-strategy-state";
 
@@ -209,6 +213,33 @@ export class SqlAccountStore implements AccountStore {
 				this.appendEvent(event);
 			}
 		});
+	}
+}
+
+export class SqlTickStore {
+	readonly #storage: DurableObjectStorage;
+
+	constructor(storage: DurableObjectStorage) {
+		this.#storage = storage;
+	}
+
+	save(tick: TickRecord): void {
+		this.#storage.transactionSync(() => {
+			this.#storage.kv.put(LAST_TICK_KEY, tick);
+			this.#storage.sql.exec("INSERT INTO ticks (body) VALUES (?)", JSON.stringify(tick));
+		});
+	}
+
+	getLast(): TickRecord | null {
+		return this.#storage.kv.get<TickRecord>(LAST_TICK_KEY) ?? null;
+	}
+
+	/** Newest first. */
+	getRecent(limit: number): Array<TickRecord> {
+		return this.#storage.sql
+			.exec<{ body: string }>("SELECT body FROM ticks ORDER BY seq DESC LIMIT ?", limit)
+			.toArray()
+			.map((row) => parseBody<TickRecord>(row));
 	}
 }
 

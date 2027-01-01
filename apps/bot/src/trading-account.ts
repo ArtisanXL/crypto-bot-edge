@@ -6,15 +6,20 @@ import type {
 	OrderRecord,
 	RiskDay,
 } from "@crypto-bot-edge/core";
-import { AccountEngine, createStrategy } from "@crypto-bot-edge/core";
+import { AccountEngine, createStrategy, DAY_MS } from "@crypto-bot-edge/core";
 import {
+	OkxMarketData,
+	OkxUniverseSource,
 	PaperExchange,
 	SYNTHETIC_INSTRUMENTS,
 	SyntheticMarketData,
 } from "@crypto-bot-edge/exchanges";
 import { DurableObject } from "cloudflare:workers";
+import type { BotAccount } from "./accounts.ts";
 import { TRADING_ACCOUNTS } from "./accounts.ts";
-import { migrate, SqlAccountStore, SqlPaperStore } from "./sql-stores.ts";
+import { migrate, SqlAccountStore, SqlPaperStore, SqlTickStore } from "./sql-stores.ts";
+import type { DataQuality, TickRecord } from "./tick-records.ts";
+import { summarizeTicks } from "./tick-records.ts";
 
 /** Time between equity checks, in milliseconds. */
 const TICK_INTERVAL_MS = 300_000;
@@ -22,12 +27,17 @@ const TICK_INTERVAL_MS = 300_000;
 const PENDING_STOP_KEY = "cancellation-pending";
 const NEXT_TICK_KEY = "next-tick-at";
 const RECENT_ORDER_COUNT = 20;
+/** Period that the data quality covers, in milliseconds. */
+const MEASURED_MS = 7 * DAY_MS;
 
 /** Decimal values are strings. Times are UTC epoch ms. */
 export interface TradingAccountStatus {
 	id: string;
 	mode: string;
-	marketData: "synthetic";
+	/** Source of its prices. */
+	marketData: BotAccount["marketData"];
+	/** True while it has no start day, and so makes no decision. */
+	isWaiting: boolean;
 	strategy: { id: string; version: string };
 	killSwitch: KillSwitchState;
 	/** Cash plus all positions at their last prices. Null when a position has no last price. */
@@ -41,40 +51,50 @@ export interface TradingAccountStatus {
 	drawdown: DrawdownState | null;
 	latestCycle: CycleRecord | null;
 	recentOrders: Array<OrderRecord>;
-	lastTick: TickOutcome | null;
+	lastTick: TickRecord | null;
 	nextTickAt: number | null;
+	/** Over the ticks of the last 7 days. */
+	dataQuality: DataQuality;
 }
 
-interface TickOutcome {
-	time: number;
-	error: string | null;
+const clock = { now: () => Date.now() };
+
+function createSyntheticMarketData(): SyntheticMarketData {
+	return new SyntheticMarketData({
+		instruments: SYNTHETIC_INSTRUMENTS,
+		seed: 1,
+		spreadRate: 0.0002,
+		clock,
+	});
 }
 
 /** Owns one trading account. Its name must be the id of a configured account. */
 export class TradingAccount extends DurableObject<Env> {
 	readonly #config;
+	readonly #account: BotAccount;
 	readonly #strategy;
 	readonly #store: SqlAccountStore;
 	readonly #exchange: PaperExchange;
 	readonly #engine: AccountEngine;
+	readonly #ticks: SqlTickStore;
+	/** Null for an account with made-up prices. */
+	readonly #okx: OkxMarketData | null;
 	/** Identifies the newest stop command since the start of this object. */
 	#lastStopId: string | null = null;
 	#queue: Promise<unknown> = Promise.resolve();
 
 	constructor(ctx: DurableObjectState, env: Env) {
 		super(ctx, env);
-		const config = TRADING_ACCOUNTS.get(ctx.id.name ?? "");
-		if (!config) {
+		const account = TRADING_ACCOUNTS.get(ctx.id.name ?? "");
+		if (!account) {
 			throw new Error("Unknown trading account");
 		}
+		const { config } = account;
 		migrate(ctx.storage);
-		const clock = { now: () => Date.now() };
-		const marketData = new SyntheticMarketData({
-			instruments: SYNTHETIC_INSTRUMENTS,
-			seed: 1,
-			spreadRate: 0.0002,
-			clock,
-		});
+		this.#account = account;
+		this.#okx = account.marketData === "okx" ? new OkxMarketData({ clock }) : null;
+		this.#ticks = new SqlTickStore(ctx.storage);
+		const marketData = this.#okx ?? createSyntheticMarketData();
 		this.#config = config;
 		this.#strategy = createStrategy(config.strategy);
 		this.#store = new SqlAccountStore(ctx.storage, (event) => {
@@ -96,6 +116,7 @@ export class TradingAccount extends DurableObject<Env> {
 			exchange: this.#exchange,
 			store: this.#store,
 			clock,
+			...(this.#okx && { universeSource: new OkxUniverseSource(this.#okx) }),
 		});
 	}
 
@@ -116,13 +137,22 @@ export class TradingAccount extends DurableObject<Env> {
 		this.ctx.storage.kv.put(NEXT_TICK_KEY, nextTickAt);
 		await this.ctx.storage.setAlarm(nextTickAt);
 		let error: string | null = null;
+		let isGood = false;
 		try {
-			await this.#serialize(async () => this.#engine.tick());
+			const canDecide = !this.#account.isWaiting;
+			const { hasFreshPrices } = await this.#serialize(async () =>
+				this.#engine.tick({ canDecide }),
+			);
+			isGood = hasFreshPrices;
 		} catch (error_) {
 			error = String(error_);
 			console.error({ message: "tick-failed", accountId: this.#config.id, error });
 		}
-		this.ctx.storage.kv.put<TickOutcome>("last-tick", { time: Date.now(), error });
+		const tick = { time: Date.now(), error, isGood, ...this.#okx?.takeMeasurement() };
+		this.#ticks.save(tick);
+		if (this.#okx) {
+			console.log({ message: "tick-measured", accountId: this.#config.id, ...tick });
+		}
 	}
 
 	/** Reads only what is stored, so it also answers while market data is unavailable. */
@@ -132,7 +162,8 @@ export class TradingAccount extends DurableObject<Env> {
 		return {
 			id: this.#config.id,
 			mode: this.#config.mode,
-			marketData: "synthetic",
+			marketData: this.#account.marketData,
+			isWaiting: this.#account.isWaiting,
 			strategy: { id: this.#strategy.id, version: this.#strategy.version },
 			killSwitch: this.#store.getKillSwitch(),
 			equity: equity?.toString() ?? null,
@@ -149,8 +180,14 @@ export class TradingAccount extends DurableObject<Env> {
 			drawdown: this.#store.getDrawdown(),
 			latestCycle: this.#store.getLatestCycle(),
 			recentOrders: this.#store.getRecentOrders(RECENT_ORDER_COUNT),
-			lastTick: this.ctx.storage.kv.get<TickOutcome>("last-tick") ?? null,
+			lastTick: this.#ticks.getLast(),
 			nextTickAt: await this.ctx.storage.getAlarm(),
+			dataQuality: summarizeTicks(
+				this.#ticks
+					.getRecent(MEASURED_MS / TICK_INTERVAL_MS)
+					.filter(({ time }) => time > now - MEASURED_MS),
+				this.#config.risk.maxQuoteAgeMs,
+			),
 		};
 	}
 

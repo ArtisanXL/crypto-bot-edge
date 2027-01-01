@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { Instrument, OrderSide, Quote, RiskContext } from "../src/index.ts";
-import { Decimal, evaluateOrder, markRiskDay } from "../src/index.ts";
+import { Decimal, evaluateOrder, hasFreshPrices, markRiskDay } from "../src/index.ts";
 
 const NOW = 1_000_000;
 
@@ -249,5 +249,53 @@ describe("markRiskDay", () => {
 		const hit = mark(mark(null, "2026-01-01", 1000), "2026-01-01", 900);
 		expect(mark(hit, "2026-01-02", 900).lossLimitHit).toBe(false);
 		expect(mark(hit, "2026-01-02", 870).lossLimitHit).toBe(true);
+	});
+});
+
+function judgePrices(
+	values: Record<string, number>,
+	{ fresh = [], universe = [] }: { fresh?: Array<string>; universe?: Array<string> },
+	quoteChanges: Partial<Quote> = {},
+): boolean {
+	const entries = Object.entries(values);
+	return hasFreshPrices({
+		limits: { maxQuoteAgeMs: 30_000, maxSpread: new Decimal("0.02") },
+		snapshot: {
+			equity: new Decimal(1000),
+			cash: new Decimal(0),
+			positions: new Map(entries.map(([id, value]) => [id, new Decimal(value).div(10)])),
+			valuations: new Map(entries.map(([id]) => [id, { price: new Decimal(10), hasQuote: false }])),
+		},
+		universe,
+		quotes: new Map(
+			[...Object.keys(values), ...universe].map((id) => [
+				id,
+				{ ...quote(id, fresh.includes(id) ? NOW - 30_000 : NOW - 30_001), ...quoteChanges },
+			]),
+		),
+		now: NOW,
+	});
+}
+
+describe("whether a tick had fresh prices", () => {
+	it("needs them for 80% of the value of the holdings, whatever the universe has", () => {
+		expect(judgePrices({ A: 800, B: 200 }, { fresh: ["A"], universe: ["C", "D", "E"] })).toBe(true);
+		expect(judgePrices({ A: 799, B: 201 }, { fresh: ["A"] })).toBe(false);
+		expect(judgePrices({ A: 100, B: 900 }, { fresh: ["A"], universe: ["A"] })).toBe(false);
+	});
+
+	it("needs them for half of the universe without holdings", () => {
+		const universe = ["A", "B", "C", "D"];
+		expect(judgePrices({}, { fresh: ["A", "B"], universe })).toBe(true);
+		expect(judgePrices({}, { fresh: ["A"], universe })).toBe(false);
+		expect(judgePrices({}, { fresh: ["A"], universe: ["A", "B", "C"] })).toBe(false);
+	});
+
+	it("needs none while nothing is held and the universe is empty", () => {
+		expect(judgePrices({}, {})).toBe(true);
+	});
+
+	it("does not count a quote above the maximum spread", () => {
+		expect(judgePrices({ A: 100 }, { fresh: ["A"] }, { ask: new Decimal(103) })).toBe(false);
 	});
 });
