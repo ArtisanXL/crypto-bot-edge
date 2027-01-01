@@ -98,7 +98,7 @@ describe("selecting the universe", () => {
 		const withFuture = past.map((item) => ({
 			...item,
 			dailyQuoteVolumes: [
-				...item.dailyQuoteVolumes,
+				...(item.dailyQuoteVolumes ?? []),
 				...Array.from({ length: 40 }, (_, day) => ({
 					openTime: MONTH_START + day * DAY_MS,
 					quoteVolume: item.baseAsset === "B" ? 1e12 : 0,
@@ -139,6 +139,23 @@ describe("selecting the universe", () => {
 		]);
 		expect(universe).toEqual([]);
 		expect([...rejected.values()]).toEqual(["not-spot", "other-quote-asset"]);
+	});
+
+	it("excludes an asset that only its source excludes", () => {
+		const { universe, rejected } = select([
+			candidate("STETH", 9e9, { sourceExclusion: "staked" }),
+			candidate("BTC"),
+		]);
+		expect(universe).toEqual(["BTC-USDT"]);
+		expect(rejected).toEqual(new Map([["STETH-USDT", "excluded-asset"]]));
+	});
+
+	it("needs volumes only of candidates that pass the other rules", () => {
+		const { dailyQuoteVolumes: _volumes, ...withoutVolumes } = candidate("A");
+		expect(select([{ ...withoutVolumes, baseAsset: "USDC" }]).rejected).toEqual(
+			new Map([["A-USDT", "excluded-asset"]]),
+		);
+		expect(() => select([withoutVolumes])).toThrow("No volumes for A-USDT");
 	});
 
 	it("refuses invalid input", () => {

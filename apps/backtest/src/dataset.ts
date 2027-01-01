@@ -106,7 +106,7 @@ export function listCandidates(
 		});
 	const firstMissing = monthStart - (MAX_MISSING_CANDLES + 1) * DAY_MS;
 	const isDelisted = ({ dailyQuoteVolumes }: UniverseCandidate) =>
-		(dailyQuoteVolumes.at(-1)?.openTime ?? -Infinity) < firstMissing;
+		(dailyQuoteVolumes?.at(-1)?.openTime ?? -Infinity) < firstMissing;
 	return {
 		candidates: recorded.filter((candidate) => !isDelisted(candidate)),
 		unavailable: recorded.filter(isDelisted).map(({ instrumentId }) => instrumentId),

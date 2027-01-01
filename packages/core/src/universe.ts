@@ -1,6 +1,6 @@
 import type { MarketType } from "./market.ts";
 import { DAY_MS } from "./time.ts";
-import type { ExclusionList } from "./universe-exclusions.ts";
+import type { ExclusionCategory, ExclusionList } from "./universe-exclusions.ts";
 import { UNIVERSE_EXCLUSIONS } from "./universe-exclusions.ts";
 
 export interface DailyQuoteVolume {
@@ -17,7 +17,10 @@ export interface UniverseCandidate {
 	quoteAsset: string;
 	/** Start of the first UTC day with trades, epoch ms. */
 	listedAt: number;
-	dailyQuoteVolumes: ReadonlyArray<DailyQuoteVolume>;
+	/** Set when an exclusion list that applies only to this source names the base asset. */
+	sourceExclusion?: ExclusionCategory;
+	/** Can be left out only for a candidate that `findRejection` rejects. */
+	dailyQuoteVolumes?: ReadonlyArray<DailyQuoteVolume>;
 }
 
 export interface UniverseRule {
@@ -48,10 +51,11 @@ export interface CandidateList {
 /** Lists the instruments that a reselection may choose from. */
 export interface UniverseSource {
 	/**
-	 * Returns every candidate with its volumes of the days before `monthStart`, UTC epoch ms.
+	 * Returns every candidate, and the volumes of the days before `monthStart`, UTC epoch ms, for
+	 * those that the rule does not reject without them.
 	 * Throws when timeouts, rate limits or server errors outlast its bounded retries.
 	 */
-	getCandidates(monthStart: number): Promise<CandidateList>;
+	getCandidates(monthStart: number, rule: UniverseRule): Promise<CandidateList>;
 }
 
 /** The result of the last successful reselection. */
@@ -97,6 +101,9 @@ function median(values: ReadonlyArray<number>): number {
 }
 
 function medianQuoteVolume(candidate: UniverseCandidate, monthStart: number, days: number): number {
+	if (!candidate.dailyQuoteVolumes) {
+		throw new Error(`No volumes for ${candidate.instrumentId}`);
+	}
 	const volumes = new Map(
 		candidate.dailyQuoteVolumes.map(({ openTime, quoteVolume }) => [openTime, quoteVolume]),
 	);
@@ -110,7 +117,8 @@ function medianQuoteVolume(candidate: UniverseCandidate, monthStart: number, day
 	return median(window);
 }
 
-function findRejection(
+/** Applies the part of the rule that needs no volumes. Null when the candidate passes it. */
+export function findRejection(
 	candidate: UniverseCandidate,
 	monthStart: number,
 	rule: UniverseRule,
@@ -121,7 +129,7 @@ function findRejection(
 	if (candidate.quoteAsset !== rule.quoteAsset) {
 		return "other-quote-asset";
 	}
-	if (rule.exclusions.assets.has(candidate.baseAsset)) {
+	if (candidate.sourceExclusion || rule.exclusions.assets.has(candidate.baseAsset)) {
 		return "excluded-asset";
 	}
 	return monthStart - candidate.listedAt < rule.minListedDays * DAY_MS
@@ -193,7 +201,7 @@ export async function reselectUniverse(
 	input: ReselectionInput,
 ): Promise<{ universe: UniverseRecord; unavailable: ReadonlyArray<string> }> {
 	const { source, rule, monthStart, previous, delisted } = input;
-	const { candidates, unavailable } = await source.getCandidates(monthStart);
+	const { candidates, unavailable } = await source.getCandidates(monthStart, rule);
 	const listed = new Set([...candidates.map((item) => item.instrumentId), ...unavailable]);
 	assertPlausibleSize("candidate list", listed.size, previous?.candidateCount ?? 0);
 	const excluded = new Set([...unavailable, ...delisted]);

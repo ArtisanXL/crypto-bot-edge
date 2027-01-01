@@ -1,4 +1,14 @@
-export type ExclusionCategory = "stablecoin" | "fiat" | "wrapped" | "gold" | "leveraged";
+const CATEGORIES = [
+	"stablecoin",
+	"fiat",
+	"wrapped",
+	"staked",
+	"gold",
+	"leveraged",
+	"tokenized-stock",
+] as const;
+
+export type ExclusionCategory = (typeof CATEGORIES)[number];
 
 export interface ExclusionList {
 	/** UTC day on which the list was last reviewed, as `YYYY-MM-DD`. */
@@ -7,7 +17,26 @@ export interface ExclusionList {
 	assets: ReadonlyMap<string, ExclusionCategory>;
 }
 
-const ASSETS: Record<ExclusionCategory, ReadonlyArray<string>> = {
+/** `reviewedOn` is a UTC day, as `YYYY-MM-DD`. */
+export function createExclusionList(
+	reviewedOn: string,
+	assets: Partial<Record<ExclusionCategory, ReadonlyArray<string>>>,
+): ExclusionList {
+	return {
+		reviewedOn,
+		assets: new Map(
+			CATEGORIES.flatMap((category) =>
+				(assets[category] ?? []).map((asset) => [asset, category] as const),
+			),
+		),
+	};
+}
+
+/**
+ * Base assets that a universe must not hold. An asset is excluded only when it is listed here,
+ * never because of how its name looks.
+ */
+export const UNIVERSE_EXCLUSIONS: ExclusionList = createExclusionList("2026-12-31", {
 	stablecoin: [
 		"AEUR",
 		"BFUSD",
@@ -85,17 +114,4 @@ const ASSETS: Record<ExclusionCategory, ReadonlyArray<string>> = {
 		"YFIDOWN",
 		"YFIUP",
 	],
-};
-
-/**
- * Base assets that a universe must not hold. An asset is excluded only when it is listed here,
- * never because of how its name looks.
- */
-export const UNIVERSE_EXCLUSIONS: ExclusionList = {
-	reviewedOn: "2026-12-31",
-	assets: new Map(
-		(["stablecoin", "fiat", "wrapped", "gold", "leveraged"] as const).flatMap((category) =>
-			ASSETS[category].map((asset) => [asset, category] as const),
-		),
-	),
-};
+});
