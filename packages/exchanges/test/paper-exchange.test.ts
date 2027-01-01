@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { MemoryPaperStore, PaperExchange } from "../src/index.ts";
 
 function createExchange(marketType: Instrument["marketType"] = "spot") {
-	const market = { hasQuotes: true, bid: "99" };
+	const market = { hasQuotes: true, bid: "99", isOpeningAllowed: true };
 	const lastPrices: LastPrices = {};
 	const marketData: MarketData = {
 		getInstruments: async (ids) =>
@@ -31,16 +31,22 @@ function createExchange(marketType: Instrument["marketType"] = "spot") {
 		initialCash: new Decimal(1000),
 		feeRate: new Decimal("0.001"),
 		slippageRate: new Decimal("0.001"),
+		isOpeningAllowed: () => market.isOpeningAllowed,
 	});
 	let sequence = 0;
-	const submit = async (side: OrderSide, quantity: string, clientOrderId?: string) => {
+	const submit = async (
+		side: OrderSide,
+		quantity: string,
+		clientOrderId?: string,
+		reduceOnly = false,
+	) => {
 		sequence += 1;
 		return exchange.submitOrder({
 			clientOrderId: clientOrderId ?? `order-${sequence}`,
 			instrumentId: "X",
 			side,
 			quantity: new Decimal(quantity),
-			reduceOnly: false,
+			reduceOnly,
 		});
 	};
 	return { exchange, submit, market, lastPrices };
@@ -79,6 +85,16 @@ describe("PaperExchange", () => {
 		const { exchange, submit } = createExchange();
 		expect(await submit(side, quantity)).toMatchObject({ status: "rejected", reason });
 		expect((await exchange.getSnapshot()).cash.toString()).toBe("1000");
+	});
+
+	it("rejects an opening order when opening is stopped while prices load, but still sells", async () => {
+		const { exchange, submit, market } = createExchange();
+		await submit("buy", "2");
+		const opening = submit("buy", "1");
+		market.isOpeningAllowed = false;
+		expect(await opening).toMatchObject({ status: "rejected", reason: "opening-not-allowed" });
+		expect(await submit("sell", "2", "reduce", true)).toMatchObject({ status: "filled" });
+		expect((await exchange.getSnapshot()).positions.size).toBe(0);
 	});
 
 	it("values a position without a quote at its last price, never at zero", async () => {

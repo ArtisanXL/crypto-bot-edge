@@ -3,6 +3,7 @@ import type {
 	AccountStore,
 	Exchange,
 	Instrument,
+	LastPrice,
 	MarketData,
 	MarketOrder,
 	OrderReport,
@@ -68,6 +69,19 @@ export interface PaperExchangeOptions {
 	feeRate: Decimal;
 	/** Extra price movement against the order, as a fraction, on top of the spread. */
 	slippageRate: Decimal;
+	/**
+	 * Asked right before a fill, after the prices have arrived. While it is false, an order that is
+	 * not reduce-only is rejected. Defaults to always true.
+	 */
+	isOpeningAllowed?: () => boolean;
+}
+
+/** The account as stored, valued at last prices. */
+export interface StoredPaperAccount {
+	cash: Decimal;
+	/** Null when a position has no last price. */
+	equity: Decimal | null;
+	positions: ReadonlyMap<string, { quantity: Decimal; lastPrice: LastPrice | null }>;
 }
 
 function toReport(order: PaperOrder): OrderReport {
@@ -121,8 +135,26 @@ export class PaperExchange implements Exchange {
 		return { equity, cash: new Decimal(cash), positions: quantities, valuations };
 	}
 
+	/** Requests no market data, so it also works while that is unavailable. */
+	getStoredAccount(): StoredPaperAccount {
+		const ledger = this.#ledger();
+		const lastPrices = this.#options.lastPrices.getLastPrices();
+		const cash = new Decimal(ledger.cash);
+		const positions = new Map(
+			Object.entries(ledger.positions).map(([id, quantity]) => [
+				id,
+				{ quantity: new Decimal(quantity), lastPrice: lastPrices[id] ?? null },
+			]),
+		);
+		let equity: Decimal | null = cash;
+		for (const { quantity, lastPrice } of positions.values()) {
+			equity = lastPrice && equity ? equity.plus(quantity.times(lastPrice.price)) : null;
+		}
+		return { cash, equity, positions };
+	}
+
 	async submitOrder(order: MarketOrder): Promise<OrderReport> {
-		const { marketData, store } = this.#options;
+		const { marketData, store, isOpeningAllowed = () => true } = this.#options;
 		const [[instrument], [quote]] = await Promise.all([
 			marketData.getInstruments([order.instrumentId]),
 			marketData.getQuotes([order.instrumentId]),
@@ -130,6 +162,9 @@ export class PaperExchange implements Exchange {
 		const existing = store.getOrder(order.clientOrderId);
 		if (existing) {
 			return toReport(existing);
+		}
+		if (!order.reduceOnly && !isOpeningAllowed()) {
+			return toReport(this.#refuse(order, "opening-not-allowed"));
 		}
 		if (!instrument || !quote || !isValidQuote(quote)) {
 			return toReport(this.#refuse(order, "no-market-data"));

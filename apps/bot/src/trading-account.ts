@@ -2,6 +2,7 @@ import type {
 	CycleRecord,
 	DrawdownState,
 	KillSwitchState,
+	LastPrice,
 	OrderRecord,
 	RiskDay,
 } from "@crypto-bot-edge/core";
@@ -17,6 +18,9 @@ import { migrate, SqlAccountStore, SqlPaperStore } from "./sql-stores.ts";
 
 /** Time between equity checks, in milliseconds. */
 const TICK_INTERVAL_MS = 300_000;
+/** Set while an engaged kill switch still has to cancel the opening orders. */
+const CANCELLATION_KEY = "cancellation-pending";
+const NEXT_TICK_KEY = "next-tick-at";
 const RECENT_ORDER_COUNT = 20;
 
 /** Decimal values are strings. Times are UTC epoch ms. */
@@ -26,9 +30,12 @@ export interface TradingAccountStatus {
 	marketData: "synthetic";
 	strategy: { id: string; version: string };
 	killSwitch: KillSwitchState;
-	equity: string;
+	/** Cash plus all positions at their last prices. Null when a position has no last price. */
+	equity: string | null;
 	cash: string;
 	positions: Record<string, string>;
+	/** By position. The age is in milliseconds, at the time of this answer. */
+	lastPrices: Record<string, LastPrice & { ageMs: number }>;
 	riskDay: RiskDay | null;
 	/** Null until the first valid equity reading, also after the release of a breach. */
 	drawdown: DrawdownState | null;
@@ -75,6 +82,7 @@ export class TradingAccount extends DurableObject<Env> {
 			marketData,
 			store: new SqlPaperStore(ctx.storage),
 			lastPrices: this.#store,
+			isOpeningAllowed: () => !this.#store.getKillSwitch().engaged,
 			...config.paper,
 		});
 		this.#engine = new AccountEngine({
@@ -96,7 +104,13 @@ export class TradingAccount extends DurableObject<Env> {
 	}
 
 	override async alarm(): Promise<void> {
-		await this.ctx.storage.setAlarm(Date.now() + TICK_INTERVAL_MS);
+		if (this.ctx.storage.kv.get<boolean>(CANCELLATION_KEY)) {
+			await this.#finishCancellation();
+			return;
+		}
+		const nextTickAt = Date.now() + TICK_INTERVAL_MS;
+		this.ctx.storage.kv.put(NEXT_TICK_KEY, nextTickAt);
+		await this.ctx.storage.setAlarm(nextTickAt);
 		let error: string | null = null;
 		try {
 			await this.#serialize(async () => this.#engine.tick());
@@ -107,18 +121,25 @@ export class TradingAccount extends DurableObject<Env> {
 		this.ctx.storage.kv.put<TickOutcome>("last-tick", { time: Date.now(), error });
 	}
 
+	/** Reads only what is stored, so it also answers while market data is unavailable. */
 	async getStatus(): Promise<TradingAccountStatus> {
-		const snapshot = await this.#exchange.getSnapshot();
+		const { cash, equity, positions } = this.#exchange.getStoredAccount();
+		const now = Date.now();
 		return {
 			id: this.#config.id,
 			mode: this.#config.mode,
 			marketData: "synthetic",
 			strategy: { id: this.#strategy.id, version: this.#strategy.version },
 			killSwitch: this.#store.getKillSwitch(),
-			equity: snapshot.equity.toString(),
-			cash: snapshot.cash.toString(),
+			equity: equity?.toString() ?? null,
+			cash: cash.toString(),
 			positions: Object.fromEntries(
-				[...snapshot.positions].map(([id, quantity]) => [id, quantity.toString()]),
+				[...positions].map(([id, { quantity }]) => [id, quantity.toString()]),
+			),
+			lastPrices: Object.fromEntries(
+				[...positions].flatMap(([id, { lastPrice }]) =>
+					lastPrice ? [[id, { ...lastPrice, ageMs: now - lastPrice.timestamp }]] : [],
+				),
 			),
 			riskDay: this.#store.getRiskDay(),
 			drawdown: this.#store.getDrawdown(),
@@ -129,21 +150,29 @@ export class TradingAccount extends DurableObject<Env> {
 		};
 	}
 
-	/** Takes effect at once, even while a tick is submitting orders. */
+	/**
+	 * Takes effect at once, even while a tick is submitting orders, and returns once it is stored.
+	 * The alarm, stored in the same write, then cancels the opening orders, also after a restart.
+	 */
 	async engageKillSwitch(reason: string): Promise<void> {
 		this.#engine.engageKillSwitch(reason);
-		await this.#serialize(async () => this.#engine.cancelOpeningOrders());
+		this.ctx.storage.kv.put(CANCELLATION_KEY, true);
+		await this.ctx.storage.setAlarm(Date.now());
 	}
 
 	/**
-	 * Waits for a tick in progress. Does nothing when the switch was engaged or the drawdown limit
-	 * was hit during that wait, because the owner did not know about it.
+	 * Waits for a tick in progress, and cancels the opening orders that the alarm has not canceled
+	 * yet. Does nothing else when the switch was engaged or the drawdown limit was hit during that
+	 * wait, because the owner did not know about it.
 	 */
 	async releaseKillSwitch(reason: string): Promise<void> {
 		const readStop = () =>
 			JSON.stringify([this.#store.getKillSwitch(), this.#store.getDrawdown()?.limitHit ?? false]);
 		const requestedFor = readStop();
 		await this.#serialize(async () => {
+			if (this.#store.getKillSwitch().engaged) {
+				await this.#engine.cancelOpeningOrders();
+			}
 			if (readStop() === requestedFor) {
 				this.#engine.releaseKillSwitch(reason);
 			} else {
@@ -155,6 +184,29 @@ export class TradingAccount extends DurableObject<Env> {
 	async flatten(reason: string): Promise<void> {
 		this.#engine.engageKillSwitch(reason);
 		await this.#serialize(async () => this.#engine.flatten());
+	}
+
+	/**
+	 * Cancels the opening orders, then puts the alarm back to the next tick. It does not tick itself,
+	 * because the drawdown limit relies on equity readings that are a full interval apart. A failed
+	 * cancellation is repeated by that tick.
+	 */
+	async #finishCancellation(): Promise<void> {
+		await this.#serialize(async () => {
+			try {
+				if (this.#store.getKillSwitch().engaged) {
+					await this.#engine.cancelOpeningOrders();
+				}
+			} catch (error) {
+				console.error({
+					message: "cancel-opening-orders-failed",
+					accountId: this.#config.id,
+					error: String(error),
+				});
+			}
+			this.ctx.storage.kv.delete(CANCELLATION_KEY);
+			await this.ctx.storage.setAlarm(this.ctx.storage.kv.get<number>(NEXT_TICK_KEY) ?? Date.now());
+		});
 	}
 
 	/** Runs tasks one at a time, because other events can interleave at every await. */
