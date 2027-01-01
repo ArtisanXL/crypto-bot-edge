@@ -66,7 +66,7 @@ export const tradingAccountConfigSchema = z
 				missingCandleGraceMs: z.int().min(0).default(2_100_000),
 				/**
 				 * Time after the close of a candle before which it is not decided. Left out means 0. At most
-				 * `missingCandleGraceMs`, and less than the shortest candle interval, because a later close
+				 * `missingCandleGraceMs`, and less than the shortest strategy interval, because a later close
 				 * would always come first.
 				 */
 				earliestDecisionMs: z.int().min(0).lt(3_600_000).optional(),

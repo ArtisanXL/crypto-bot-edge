@@ -87,9 +87,12 @@ function parse<T>(schema: z.ZodType<T>, value: unknown, name: string): T {
 	return result.data;
 }
 
-function parseQuote(ticker: Listed): Quote {
-	const { bidPx, askPx, ts } = parse(tickerSchema, ticker, `quote for ${ticker.instId}`);
-	return { instrumentId: ticker.instId, bid: bidPx, ask: askPx, timestamp: ts };
+/** Null when a field is unusable, so that one bad entry does not cost the quotes of the others. */
+function parseQuote(ticker: Listed): Quote | null {
+	const { data } = tickerSchema.safeParse(ticker);
+	return data
+		? { instrumentId: ticker.instId, bid: data.bidPx, ask: data.askPx, timestamp: data.ts }
+		: null;
 }
 
 function parseInstrument(listed: Listed): Required<Instrument> {

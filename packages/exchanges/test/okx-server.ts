@@ -11,6 +11,8 @@ export interface OkxRequest {
 /** `index` counts the requests to the same path, from 0. */
 type Reply = (request: OkxRequest, index: number) => Response | Promise<Response>;
 
+export const RANDOM = 0.75;
+
 /** An answer in OKX's envelope. */
 export function okxAnswer(data: unknown, status = 200): Response {
 	return Response.json({ code: "0", msg: "", data }, { status });
@@ -47,7 +49,7 @@ export async function answerAfter(
 
 /**
  * Replaces `fetch` in every test of the file, and fails a test that sent a request without a
- * reply in `replies`. Paths are without `/api/v5`.
+ * reply in `replies`. Paths are without `/api/v5`. Random numbers are always `RANDOM`.
  */
 export function startOkxServer(now: number) {
 	const requests: Array<OkxRequest> = [];
@@ -58,6 +60,7 @@ export function startOkxServer(now: number) {
 		unexpected.length = 0;
 		replies.clear();
 		vi.useFakeTimers({ now });
+		vi.spyOn(Math, "random").mockReturnValue(RANDOM);
 		vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
 			const url = new URL(input);
 			const path = url.pathname.replace("/api/v5", "");
@@ -79,6 +82,7 @@ export function startOkxServer(now: number) {
 		});
 	});
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.unstubAllGlobals();
 		vi.useRealTimers();
 		expect(unexpected).toEqual([]);

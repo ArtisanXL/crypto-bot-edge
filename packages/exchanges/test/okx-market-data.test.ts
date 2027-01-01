@@ -197,6 +197,15 @@ describe("quotes from OKX", () => {
 		expect(quotes).toEqual([]);
 	});
 
+	it("leaves out only the quote that cannot be read", async () => {
+		const { ts: _ts, ...withoutTime } = tickers.data[1] ?? {};
+		server.replies.set(TICKERS, () => okxAnswer([tickers.data[0], withoutTime]));
+
+		const quotes = await runTimers(createMarketData().getQuotes(["OLD-USDT", "BTC-USDT"]));
+
+		expect(quotes).toMatchObject([{ instrumentId: "BTC-USDT" }]);
+	});
+
 	it("serves all quotes of a tick with one request, also while it is loading", async () => {
 		serveTickers(500);
 		const marketData = createMarketData();
@@ -282,9 +291,6 @@ describe("instruments from OKX", () => {
 
 const one = { ...daily, count: 1 };
 
-/** The largest waits before the second to the sixth try, in ms. */
-const LONGEST_WAITS = [2000, 4000, 8000, 16_000, 32_000];
-
 describe("failures of OKX", () => {
 	it.each<[string, () => Response | Promise<Response>]>([
 		[
@@ -324,19 +330,15 @@ describe("failures of OKX", () => {
 		expect(server.requests).toHaveLength(6);
 	});
 
-	it("gives up after six tries, with growing waits", async () => {
+	it("gives up after six tries, with a random part of a doubling wait in between", async () => {
 		server.replies.set(CANDLES, () => okxError("50011", 429));
 
 		await expect(runTimers(createMarketData().getCandles(one))).rejects.toThrow("50011");
 
-		expect(server.requests).toHaveLength(6);
-		const waits = server.requests
-			.slice(1)
-			.map(({ time }, index) => time - (server.requests[index]?.time ?? 0));
-		for (const [index, longest] of LONGEST_WAITS.entries()) {
-			expect(waits[index]).toBeLessThanOrEqual(longest);
-		}
-		expect(waits.reduce((sum, wait) => sum + wait, 0)).toBeGreaterThan(0);
+		const times = server.requests.map(({ time }) => time);
+		expect(times.slice(1).map((time, index) => time - (times[index] ?? 0))).toEqual([
+			1500, 3000, 6000, 12_000, 24_000,
+		]);
 	});
 
 	it("tries again when no answer arrives within 10 seconds", async () => {
@@ -347,9 +349,7 @@ describe("failures of OKX", () => {
 		await expect(runTimers(createMarketData().getCandles(one))).resolves.toHaveLength(1);
 
 		const [first, second] = server.requests;
-		const wait = (second?.time ?? 0) - (first?.time ?? 0);
-		expect(wait).toBeGreaterThanOrEqual(10_000);
-		expect(wait).toBeLessThanOrEqual(12_000);
+		expect((second?.time ?? 0) - (first?.time ?? 0)).toBe(11_500);
 	});
 
 	it.each<[string, () => Response]>([
@@ -409,7 +409,6 @@ describe("request limits", () => {
 	});
 
 	it("does not occupy a place while waiting for a retry", async () => {
-		vi.spyOn(Math, "random").mockReturnValue(0.99);
 		server.replies.set(CANDLES, (_request, index) =>
 			index < 4 ? okxError("50011", 429) : okxAnswer([candleRow(YESTERDAY)]),
 		);
@@ -419,7 +418,6 @@ describe("request limits", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		expect(server.requests.map(({ params }) => params["instId"])).toContain("C4-USDT");
 		await runTimers(all);
-		vi.restoreAllMocks();
 	});
 });
 

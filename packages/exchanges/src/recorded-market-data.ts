@@ -20,7 +20,7 @@ export const FILL_CANDLE_MS = 5 * MINUTE_MS;
 /** Longest run of missing daily candles after which an instrument can still return. */
 export const MAX_MISSING_CANDLES = 7;
 
-/** Traded volume of one 5-minute candle. */
+/** Traded volume of one candle. */
 export interface RecordedVolume {
 	/** UTC epoch ms, inclusive. */
 	openTime: number;
