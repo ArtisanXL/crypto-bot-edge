@@ -1,0 +1,878 @@
+{
+	"registration": "trend-basket",
+	"sha256": "063281c35418f89a7b584b236d8de3e677eb204e9951750d8104367f6e9725f4",
+	"downloadedOn": "2027-01-01",
+	"codeVersion": "121bbce0254d6f45b1ada26eb4a71a7fa00c4b8c",
+	"firstDay": "2021-01-01",
+	"lastDay": "2026-12-31",
+	"pairs": 804,
+	"instruments": 817,
+	"survivorship": {
+		"status": "complete",
+		"checkedOn": "2027-01-01",
+		"presentPairs": 13,
+		"registeredPairs": 13
+	},
+	"everSelected": [
+		"ADA-USDT",
+		"APT-USDT",
+		"ARB-USDT",
+		"ATOM-USDT",
+		"AVAX-USDT",
+		"BCH-USDT",
+		"BLZ-USDT",
+		"BNB-USDT",
+		"BONK-USDT",
+		"BTC-USDT",
+		"BTT-USDT",
+		"CFX-USDT",
+		"CHZ-USDT",
+		"COMP-USDT",
+		"DEXE-USDT",
+		"DOGE-USDT",
+		"DOT-USDT",
+		"DYDX-USDT",
+		"ENA-USDT",
+		"ENJ-USDT",
+		"EOS-USDT",
+		"ETC-USDT",
+		"ETH-USDT",
+		"FET-USDT",
+		"FIL-USDT",
+		"FLOKI-USDT",
+		"FTM-USDT",
+		"GALA-USDT",
+		"HBAR-USDT",
+		"ICP-USDT",
+		"INJ-USDT",
+		"LINA-USDT",
+		"LINK-USDT",
+		"LTC-USDT",
+		"LUNA-USDT",
+		"MANA-USDT",
+		"MASK-USDT",
+		"MATIC-USDT",
+		"NEAR-USDT",
+		"ONE-USDT",
+		"OP-USDT",
+		"PEOPLE-USDT",
+		"PEPE-USDT",
+		"RNDR-USDT",
+		"RUNE-USDT",
+		"SAND-USDT",
+		"SHIB-USDT",
+		"SOL-USDT",
+		"SUI-USDT",
+		"TAO-USDT",
+		"TFUEL-USDT",
+		"THETA-USDT",
+		"TON-USDT",
+		"TRB-USDT",
+		"TRX-USDT",
+		"TUT-USDT",
+		"TWT-USDT",
+		"UNI-USDT",
+		"VET-USDT",
+		"WIF-USDT",
+		"WIN-USDT",
+		"WLD-USDT",
+		"XLM-USDT",
+		"XRP-USDT",
+		"ZEC-USDT",
+		"ZIL-USDT"
+	],
+	"exclusionReview": {
+		"reviewedOn": "2026-12-31",
+		"result": "None of the 66 instruments is a stablecoin, a fiat currency, a wrapped or gold-backed token, a leveraged token or a tokenized stock. The list needs no change."
+	},
+	"restoredVolumes": [
+		{
+			"symbol": "BTTUSDT",
+			"interval": "1d",
+			"openTime": "2019-01-31T00:00:00.000Z",
+			"published": "-61596941261.09551616",
+			"restored": "122870499476"
+		},
+		{
+			"symbol": "BTTUSDT",
+			"interval": "1d",
+			"openTime": "2019-02-04T00:00:00.000Z",
+			"published": "-40903096150.09551616",
+			"restored": "143564344587"
+		},
+		{
+			"symbol": "BTTUSDT",
+			"interval": "1d",
+			"openTime": "2019-02-05T00:00:00.000Z",
+			"published": "-5990281771.09551616",
+			"restored": "178477158966"
+		},
+		{
+			"symbol": "BTTUSDT",
+			"interval": "1d",
+			"openTime": "2019-02-06T00:00:00.000Z",
+			"published": "-91425140619.09551616",
+			"restored": "93042300118"
+		},
+		{
+			"symbol": "BTTUSDT",
+			"interval": "1d",
+			"openTime": "2019-02-12T00:00:00.000Z",
+			"published": "-86918434254.09551616",
+			"restored": "97549006483"
+		}
+	],
+	"fillGaps": [
+		{
+			"instrumentId": "APT-USDT",
+			"firstMissingDay": "2022-10-19",
+			"days": 1
+		},
+		{
+			"instrumentId": "ARB-USDT",
+			"firstMissingDay": "2023-03-23",
+			"days": 1
+		},
+		{
+			"instrumentId": "BONK-USDT",
+			"firstMissingDay": "2023-12-15",
+			"days": 1
+		},
+		{
+			"instrumentId": "CFX-USDT",
+			"firstMissingDay": "2021-03-29",
+			"days": 1
+		},
+		{
+			"instrumentId": "COMP-USDT",
+			"firstMissingDay": "2026-07-19",
+			"days": 1
+		},
+		{
+			"instrumentId": "DEXE-USDT",
+			"firstMissingDay": "2021-07-23",
+			"days": 1
+		},
+		{
+			"instrumentId": "DEXE-USDT",
+			"firstMissingDay": "2023-08-10",
+			"days": 1
+		},
+		{
+			"instrumentId": "DEXE-USDT",
+			"firstMissingDay": "2023-09-09",
+			"days": 1
+		},
+		{
+			"instrumentId": "DYDX-USDT",
+			"firstMissingDay": "2021-09-09",
+			"days": 1
+		},
+		{
+			"instrumentId": "ENA-USDT",
+			"firstMissingDay": "2024-04-02",
+			"days": 1
+		},
+		{
+			"instrumentId": "FLOKI-USDT",
+			"firstMissingDay": "2023-05-05",
+			"days": 1
+		},
+		{
+			"instrumentId": "GALA-USDT",
+			"firstMissingDay": "2021-09-13",
+			"days": 1
+		},
+		{
+			"instrumentId": "ICP-USDT",
+			"firstMissingDay": "2021-05-11",
+			"days": 1
+		},
+		{
+			"instrumentId": "LINA-USDT",
+			"firstMissingDay": "2021-03-18",
+			"days": 1
+		},
+		{
+			"instrumentId": "MASK-USDT",
+			"firstMissingDay": "2021-05-25",
+			"days": 1
+		},
+		{
+			"instrumentId": "ONE-USDT",
+			"firstMissingDay": "2026-07-09",
+			"days": 1
+		},
+		{
+			"instrumentId": "ONE-USDT",
+			"firstMissingDay": "2026-08-04",
+			"days": 1
+		},
+		{
+			"instrumentId": "OP-USDT",
+			"firstMissingDay": "2022-06-01",
+			"days": 1
+		},
+		{
+			"instrumentId": "PEOPLE-USDT",
+			"firstMissingDay": "2021-12-23",
+			"days": 1
+		},
+		{
+			"instrumentId": "PEOPLE-USDT",
+			"firstMissingDay": "2026-06-28",
+			"days": 1
+		},
+		{
+			"instrumentId": "PEPE-USDT",
+			"firstMissingDay": "2023-05-05",
+			"days": 1
+		},
+		{
+			"instrumentId": "RNDR-USDT",
+			"firstMissingDay": "2021-11-27",
+			"days": 1
+		},
+		{
+			"instrumentId": "SHIB-USDT",
+			"firstMissingDay": "2021-05-10",
+			"days": 1
+		},
+		{
+			"instrumentId": "SUI-USDT",
+			"firstMissingDay": "2023-05-03",
+			"days": 1
+		},
+		{
+			"instrumentId": "TAO-USDT",
+			"firstMissingDay": "2024-04-11",
+			"days": 1
+		},
+		{
+			"instrumentId": "TON-USDT",
+			"firstMissingDay": "2024-08-08",
+			"days": 1
+		},
+		{
+			"instrumentId": "TUT-USDT",
+			"firstMissingDay": "2025-03-27",
+			"days": 1
+		},
+		{
+			"instrumentId": "TWT-USDT",
+			"firstMissingDay": "2021-01-27",
+			"days": 1
+		},
+		{
+			"instrumentId": "WIF-USDT",
+			"firstMissingDay": "2024-03-05",
+			"days": 1
+		},
+		{
+			"instrumentId": "WLD-USDT",
+			"firstMissingDay": "2023-07-24",
+			"days": 1
+		}
+	],
+	"extremeMoves": [
+		{
+			"instrumentId": "1INCHUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "AAVEDOWN-USDT",
+			"day": "2021-04-07",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/fe3e53fa26f84b80a4cc7629334394ba"
+		},
+		{
+			"instrumentId": "AAVEUP-USDT",
+			"day": "2021-04-18",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "AAVEUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ADADOWN-USDT",
+			"day": "2021-04-08",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/fe3e53fa26f84b80a4cc7629334394ba"
+		},
+		{
+			"instrumentId": "ADADOWN-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ALPINE-USDT",
+			"day": "2025-10-01",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "ANC-USDT",
+			"day": "2022-05-12",
+			"verdict": "real",
+			"reason": "Collapse of Terra. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ANC-USDT",
+			"day": "2022-05-23",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "AT-USDT",
+			"day": "2026-12-11",
+			"verdict": "real",
+			"reason": "Reported one-day surge of about 266%.",
+			"source": "https://www.tokenpost.com/news/investing/73753"
+		},
+		{
+			"instrumentId": "AVA-USDT",
+			"day": "2024-12-12",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "BAKE-USDT",
+			"day": "2025-09-10",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "BCHDOWN-USDT:2021-04-15",
+			"day": "2021-05-05",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "BCHUP-USDT:2021-04-15",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "BNBBULL-USDT",
+			"day": "2020-03-12",
+			"verdict": "real",
+			"reason": "Market crash of 2020-03-12. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "BNBDOWN-USDT",
+			"day": "2021-02-19",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "BNBDOWN-USDT",
+			"day": "2021-04-14",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/en/support/articles/8587ebb4c3c94f92a4fa7ecb23781f20"
+		},
+		{
+			"instrumentId": "BNBUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "BNX-USDT",
+			"day": "2023-02-22",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1 old BNX became 100 new BNX.",
+			"source": "https://cryptoslate.com/binaryx-token-surge-over-9000-following-bnx-split/"
+		},
+		{
+			"instrumentId": "BTCST-USDT",
+			"day": "2021-03-19",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1 old BTCST became 10 new BTCST.",
+			"source": "https://coingape.com/binance-to-split-its-new-btcst-hashrate-based-tokens-and-launch-on-tron-blockchain"
+		},
+		{
+			"instrumentId": "BULL-USDT",
+			"day": "2020-03-12",
+			"verdict": "real",
+			"reason": "Market crash of 2020-03-12. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "COCOS-USDT",
+			"day": "2021-01-23",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1,000 old COCOS became 1 new COCOS.",
+			"source": "https://www.binance.com/en/support/announcement/binance-will-support-the-cocos-bcx-cocos-1-000-1-redenomination-plan-f555f8013eff42bc9c91eaa48b9da24b"
+		},
+		{
+			"instrumentId": "CYPHB-USDT",
+			"day": "2026-12-11",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1-for-10 reverse split of the tokenized stock CYPH.",
+			"source": "https://www.binance.com/en/support/announcement/detail/c1772bbe1c894676848286c854ce89f8"
+		},
+		{
+			"instrumentId": "DEXE-USDT",
+			"day": "2026-07-21",
+			"verdict": "real",
+			"reason": "Crash after an alleged sale by the team.",
+			"source": "https://invezz.com/news/2026/07/22/dexe-price-crashes-80-in-24-hours-as-alleged-team-sell-off-sparks-panic/"
+		},
+		{
+			"instrumentId": "DNT-USDT",
+			"day": "2021-01-07",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "DOGE-USDT",
+			"day": "2021-01-28",
+			"verdict": "real",
+			"reason": "Rally of January 2021. Opens at the previous close and trades through the whole range within the day, on 1.9 billion USDT."
+		},
+		{
+			"instrumentId": "DOTDOWN-USDT",
+			"day": "2021-04-07",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/fe3e53fa26f84b80a4cc7629334394ba"
+		},
+		{
+			"instrumentId": "DOTDOWN-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "DOTDOWN-USDT",
+			"day": "2021-10-22",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, completed on 2021-10-21.",
+			"source": "https://www.binance.com/en/support/announcement/binance-completes-reverse-token-split-for-dotdown-leveraged-token-2021-10-21-ff6a85a9ab844d47bff798a605c9d5c3"
+		},
+		{
+			"instrumentId": "DOTUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "DREP-USDT",
+			"day": "2021-04-02",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 100 old DREP became 1 new DREP.",
+			"source": "https://www.binance.com/en/support/articles/01c27af4303d4d668c8ab2bbc7c79319"
+		},
+		{
+			"instrumentId": "EOSBULL-USDT",
+			"day": "2020-03-12",
+			"verdict": "real",
+			"reason": "Market crash of 2020-03-12. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "EOSDOWN-USDT",
+			"day": "2021-05-11",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ETHBULL-USDT:2020-02-03",
+			"day": "2020-03-12",
+			"verdict": "real",
+			"reason": "Market crash of 2020-03-12. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ETHDOWN-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "ETHDOWN-USDT",
+			"day": "2021-07-09",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, completed on 2021-07-08.",
+			"source": "https://www.binance.com/en/support/announcement/5e01a75cbbc141f5aa057d67c701d30c"
+		},
+		{
+			"instrumentId": "ETHUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "FTT-USDT",
+			"day": "2022-11-08",
+			"verdict": "real",
+			"reason": "Collapse of FTX. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "GXS-USDT",
+			"day": "2021-12-02",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "HIFI-USDT",
+			"day": "2025-09-12",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "HYPER-USDT",
+			"day": "2025-07-10",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "LINKDOWN-USDT",
+			"day": "2021-04-08",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/fe3e53fa26f84b80a4cc7629334394ba"
+		},
+		{
+			"instrumentId": "LTCDOWN-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "LTCDOWN-USDT",
+			"day": "2021-08-18",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/detail/1b9392b259744884b342dc9708aa9b90"
+		},
+		{
+			"instrumentId": "LTCUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "LUNA-USDT",
+			"day": "2022-05-11",
+			"verdict": "real",
+			"reason": "Collapse of Terra. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "LUNA-USDT",
+			"day": "2022-05-12",
+			"verdict": "real",
+			"reason": "Collapse of Terra. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "LUNA-USDT",
+			"day": "2022-05-13",
+			"verdict": "real",
+			"reason": "Collapse of Terra. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "MMT-USDT",
+			"day": "2025-11-05",
+			"verdict": "real",
+			"reason": "Second trading day after the listing. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "MOB-USDT",
+			"day": "2024-03-29",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "MTL-USDT",
+			"day": "2021-03-29",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "NFP-USDT",
+			"day": "2026-07-01",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "NFP-USDT",
+			"day": "2026-07-02",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "NU-USDT",
+			"day": "2021-10-15",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "OM-USDT",
+			"day": "2025-04-13",
+			"verdict": "real",
+			"reason": "Crash of MANTRA. Opens at the previous close and trades through the whole range within the day, on 456 million USDT."
+		},
+		{
+			"instrumentId": "ONG-USDT",
+			"day": "2021-05-20",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "PNUT-USDT",
+			"day": "2024-11-13",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "PORTAL-USDT",
+			"day": "2026-11-27",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "QUICK-USDT",
+			"day": "2023-07-21",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1 old QUICK became 1,000 new QUICK.",
+			"source": "https://www.binance.com/en/support/announcement/50b38ae7b25a45a7854c94ab67a1e7d0"
+		},
+		{
+			"instrumentId": "REQ-USDT",
+			"day": "2021-11-25",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "SNDKB-USDT",
+			"day": "2026-11-20",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 8-for-1 split of the tokenized stock SNDK.",
+			"source": "https://www.techflowpost.com/en-US/newsletter/144086"
+		},
+		{
+			"instrumentId": "SNXXB-USDT",
+			"day": "2026-12-08",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1-for-8 reverse split of the tokenized fund SNXX.",
+			"source": "https://www.binance.com/en/support/announcement/detail/132fa53e22364ae894398952b56e779e"
+		},
+		{
+			"instrumentId": "STRAX-USDT",
+			"day": "2024-03-28",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1 old STRAX became 10 new STRAX.",
+			"source": "https://www.binance.com/en/support/announcement/033618992939455aa64fd113a2c1e76f"
+		},
+		{
+			"instrumentId": "SUN-USDT",
+			"day": "2021-06-18",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: 1 old SUN became 1,000 new SUN.",
+			"source": "https://kucoin.com/news/en-kucoin-will-support-the-token-redenomination-and-pgrade-of-sun"
+		},
+		{
+			"instrumentId": "SUSHIDOWN-USDT",
+			"day": "2021-03-24",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, completed on 2021-03-23.",
+			"source": "https://www.binance.com/en/support/announcement/d6ca5e8693734017b5cad11f8442fafc"
+		},
+		{
+			"instrumentId": "SUSHIDOWN-USDT",
+			"day": "2021-09-24",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: the opening price is about 100,000 times the previous close, like the announced reverse splits of the other leveraged tokens. No announcement was found."
+		},
+		{
+			"instrumentId": "SUSHIUP-USDT",
+			"day": "2021-04-18",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "SUSHIUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "SXPDOWN-USDT",
+			"day": "2020-11-30",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "SXPDOWN-USDT",
+			"day": "2021-03-11",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/a43a407fd48f44d29ecc59bb86772c25"
+		},
+		{
+			"instrumentId": "SXPDOWN-USDT",
+			"day": "2021-04-14",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/en/support/articles/8587ebb4c3c94f92a4fa7ecb23781f20"
+		},
+		{
+			"instrumentId": "SXPUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "TNSR-USDT",
+			"day": "2025-11-20",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "TRU-USDT",
+			"day": "2021-08-05",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "TRXDOWN-USDT",
+			"day": "2021-09-14",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/c057c3e6e3c644d7b087ab1d6e2446b7"
+		},
+		{
+			"instrumentId": "TRXUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "UNFI-USDT",
+			"day": "2022-06-07",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "UNIDOWN-USDT",
+			"day": "2021-08-18",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/detail/1b9392b259744884b342dc9708aa9b90"
+		},
+		{
+			"instrumentId": "VIB-USDT",
+			"day": "2025-05-01",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "VIDT-USDT:2022-11-09",
+			"day": "2025-04-12",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "WING-USDT",
+			"day": "2022-07-28",
+			"verdict": "real",
+			"reason": "Opens at the previous close and trades through the whole range within the day; the next closes stay on the new level or fall back step by step."
+		},
+		{
+			"instrumentId": "XLMDOWN-USDT",
+			"day": "2021-01-06",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XLMDOWN-USDT",
+			"day": "2021-08-27",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 100,000 to 1.",
+			"source": "https://www.binance.com/id/support/announcement/detail/3c970877a4d446b1a7f42b8b731a773f"
+		},
+		{
+			"instrumentId": "XLMUP-USDT",
+			"day": "2021-01-06",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XLMUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XRPBULL-USDT",
+			"day": "2020-03-12",
+			"verdict": "real",
+			"reason": "Market crash of 2020-03-12. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XRPDOWN-USDT",
+			"day": "2021-01-30",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XRPDOWN-USDT",
+			"day": "2021-04-05",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XRPDOWN-USDT",
+			"day": "2021-04-08",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, 10,000 to 1.",
+			"source": "https://www.binance.com/en/support/announcement/fe3e53fa26f84b80a4cc7629334394ba"
+		},
+		{
+			"instrumentId": "XRPUP-USDT",
+			"day": "2020-12-23",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "XTZDOWN-USDT",
+			"day": "2021-09-09",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, completed on 2021-09-08.",
+			"source": "https://www.binance.com/en/support/announcement/binance-completes-reverse-token-split-for-xtzdown-leveraged-token-2021-09-08-9e7dde521b1547e490c0d5d3d6140b34"
+		},
+		{
+			"instrumentId": "XTZUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "YFIDOWN-USDT",
+			"day": "2021-05-24",
+			"verdict": "real",
+			"reason": "Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		},
+		{
+			"instrumentId": "YFIDOWN-USDT",
+			"day": "2021-06-01",
+			"verdict": "data-error",
+			"reason": "The unit changed and the price is right on both days: reverse split of the leveraged token, completed on 2021-05-31.",
+			"source": "https://www.binance.com/en/support/announcement/ecd280ab4cf542539f3a7757ed3e6437"
+		},
+		{
+			"instrumentId": "YFIUP-USDT",
+			"day": "2021-05-19",
+			"verdict": "real",
+			"reason": "Market crash of 2021-05-19. Leveraged token, which multiplies the move of its coin. Opens at the previous close and trades through the whole range within the day."
+		}
+	]
+}
