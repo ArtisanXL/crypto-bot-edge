@@ -45,13 +45,18 @@ export interface BacktestOptions {
 	 * only cash until the first late target. Defaults to 0.
 	 */
 	delayDays?: number;
+	/**
+	 * Set only after `checkRegisteredRun` accepted the run. Without it, real data is refused.
+	 * Defaults to false.
+	 */
+	allowRealData?: boolean;
 }
 
 /** What one instrument contributed. Amounts are in the quote asset. */
 export interface InstrumentResult {
 	/**
 	 * After all costs, with an open position at its last price. The profits of all instruments add
-	 * up to the profit of the account.
+	 * up to the profit of the account. With 8 decimals, because the verdict depends on it.
 	 */
 	netProfit: string;
 	/** Includes the fee of a settlement. */
@@ -141,7 +146,7 @@ function measureInstruments(
 			return [
 				id,
 				{
-					netProfit: netProfit.toFixed(2),
+					netProfit: netProfit.toFixed(8),
 					fees: own.reduce((sum, { fee }) => sum.plus(fee), ZERO).toFixed(2),
 					tradeCount: own.filter(({ isSettlement }) => !isSettlement).length,
 				},
@@ -154,16 +159,15 @@ function measureInstruments(
  * Runs the same engine as the bot against a simulated clock. Each day it decides and fills at
  * 00:35 UTC, and only values the account at 23:59 UTC. Before a decision, instruments that have
  * been without a candle for too long to return leave the universe, and the exchange settles
- * positions in them. Refuses real data: no run on it may
- * happen before the registered criteria can be checked.
+ * positions in them. Refuses real data outside a registered run.
  */
 export async function simulate(
 	options: BacktestOptions,
 	strategy: Strategy = createStrategy(options.config.strategy),
 ): Promise<Simulation> {
-	const { config, dataset, from, to, delayDays = 0 } = options;
-	if (dataset.kind !== "fixture") {
-		throw new Error("Only fixture datasets can be backtested until registered runs exist");
+	const { config, dataset, from, to, delayDays = 0, allowRealData = false } = options;
+	if (dataset.kind !== "fixture" && !allowRealData) {
+		throw new Error("Real data can only be backtested in a registered run");
 	}
 	if (from % DAY_MS !== 0 || to % DAY_MS !== 0 || to - from < 2 * DAY_MS) {
 		throw new Error("A backtest needs at least two whole UTC days");
@@ -319,67 +323,4 @@ export async function simulate(
 
 export async function runBacktest(options: BacktestOptions): Promise<BacktestResult> {
 	return (await simulate(options)).result;
-}
-
-/** First and newest close by instrument id, or null while there has been none. */
-const buyAndHoldStateSchema = z.record(
-	z.string(),
-	z.strictObject({ entryClose: z.number().nullable(), close: z.number().nullable() }),
-);
-
-/**
- * Its targets follow relative prices, so a portfolio bought in equal parts needs no rebalancing.
- * The part of an instrument without a candle, or of a delisted one, stays reserved for it.
- */
-function createBuyAndHoldStrategy({ universe, interval }: Strategy): Strategy {
-	if (universe.kind !== "fixed") {
-		throw new Error("Buy and hold needs a fixed universe");
-	}
-	const { instrumentIds } = universe;
-	return {
-		id: "buy-and-hold",
-		version: "1",
-		parameters: null,
-		interval,
-		universe,
-		history: { withState: 1, withoutState: 1 },
-		decide: ({ candles, state }) => {
-			const previous = buyAndHoldStateSchema.parse(state ?? {});
-			const holdings = instrumentIds.map((id) => {
-				const close = candles.get(id)?.at(-1)?.close ?? previous[id]?.close ?? null;
-				return { id, entryClose: previous[id]?.entryClose ?? close, close };
-			});
-			const growth = new Map(
-				holdings.map(({ id, entryClose, close }) => [
-					id,
-					entryClose === null || close === null ? 1 : close / entryClose,
-				]),
-			);
-			const total = [...growth.values()].reduce((sum, value) => sum + value, 0);
-			return {
-				targets: new Map([...growth].map(([id, value]) => [id, value / total])),
-				state: Object.fromEntries(
-					holdings.map(({ id, entryClose, close }) => [id, { entryClose, close }]),
-				),
-			};
-		},
-	};
-}
-
-/** Benchmark: the same universe bought in equal parts at the start, without risk limits. */
-export async function runBuyAndHold(options: BacktestOptions): Promise<BacktestResult> {
-	const { config } = options;
-	const unlimited = new Decimal(1);
-	const risk = {
-		...config.risk,
-		maxPositionWeight: unlimited,
-		maxGrossExposure: unlimited,
-		maxDailyLoss: unlimited,
-		maxUnpricedWeight: unlimited,
-	};
-	const { result } = await simulate(
-		{ ...options, config: { ...config, risk } },
-		createBuyAndHoldStrategy(createStrategy(config.strategy)),
-	);
-	return result;
 }

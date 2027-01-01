@@ -1,7 +1,7 @@
-import type { Decimal, OrderSide } from "@crypto-bot-edge/core";
-import { utcDay, ZERO } from "@crypto-bot-edge/core";
+import type { OrderSide } from "@crypto-bot-edge/core";
+import { Decimal, utcDay, ZERO } from "@crypto-bot-edge/core";
 
-const DAYS_PER_YEAR = 365;
+export const DAYS_PER_YEAR = 365;
 
 /** One UTC day of an account. Equity is in the quote asset, and exposure is a fraction of it. */
 export interface DailyRecord {
@@ -91,26 +91,56 @@ function sum(values: ReadonlyArray<number>): number {
 	return values.reduce((total, value) => total + value, 0);
 }
 
-function average(values: ReadonlyArray<number>): number {
+export function average(values: ReadonlyArray<number>): number {
 	return sum(values) / values.length;
 }
 
-function ratio(numerator: number, denominator: number): number | null {
+/** With a divisor of one less than the number of values. */
+export function sampleVariance(values: ReadonlyArray<number>): number {
+	const mean = average(values);
+	return sum(values.map((value) => (value - mean) ** 2)) / (values.length - 1);
+}
+
+/** Null unless the denominator is above 0. */
+export function ratio(numerator: number, denominator: number): number | null {
 	return denominator > 0 ? numerator / denominator : null;
 }
 
+/**
+ * Mean over sample standard deviation of daily returns, times `sqrt(365)`. Null when the returns do
+ * not vary, or when there are fewer than two.
+ */
+export function sharpeRatio(returns: ReadonlyArray<number>): number | null {
+	const deviation = Math.sqrt(sampleVariance(returns));
+	return ratio(average(returns) * Math.sqrt(DAYS_PER_YEAR), deviation);
+}
+
+/** One return for each day of the account, as a fraction, from the equity at 23:59 UTC. */
+export function dailyReturns({
+	initialEquity,
+	days,
+}: Pick<AccountHistory, "initialEquity" | "days">): Array<number> {
+	const equities = [initialEquity, ...days.map(({ closeEquity }) => closeEquity)];
+	return equities.slice(1).map((equity, index) => equity / (equities[index] ?? Number.NaN) - 1);
+}
+
+/** Calculated in decimals, because a fall of exactly the drawdown limit must not round below it. */
 function measureDrawdowns(initialEquity: number, days: ReadonlyArray<DailyRecord>) {
-	let peak = initialEquity;
-	let maxDrawdown = 0;
-	let pessimisticDrawdown = 0;
+	let peak = new Decimal(initialEquity);
+	let maxDrawdown = ZERO;
+	let pessimisticDrawdown = ZERO;
+	const fallTo = (equity: number) => peak.minus(equity).div(peak);
 	for (const { decisionEquity, lowEquity, closeEquity } of days) {
-		peak = Math.max(peak, decisionEquity);
-		maxDrawdown = Math.max(maxDrawdown, 1 - decisionEquity / peak);
-		pessimisticDrawdown = Math.max(pessimisticDrawdown, 1 - lowEquity / peak);
-		peak = Math.max(peak, closeEquity);
-		maxDrawdown = Math.max(maxDrawdown, 1 - closeEquity / peak);
+		peak = Decimal.max(peak, decisionEquity);
+		maxDrawdown = Decimal.max(maxDrawdown, fallTo(decisionEquity));
+		pessimisticDrawdown = Decimal.max(pessimisticDrawdown, fallTo(lowEquity));
+		peak = Decimal.max(peak, closeEquity);
+		maxDrawdown = Decimal.max(maxDrawdown, fallTo(closeEquity));
 	}
-	return { maxDrawdown, pessimisticDrawdown: Math.max(maxDrawdown, pessimisticDrawdown) };
+	return {
+		maxDrawdown: maxDrawdown.toNumber(),
+		pessimisticDrawdown: Decimal.max(maxDrawdown, pessimisticDrawdown).toNumber(),
+	};
 }
 
 /**
@@ -130,16 +160,9 @@ export function measure(history: AccountHistory, span: Span = {}): PeriodMetrics
 	const fills = history.fills.filter(({ time }) => time >= from && time < to);
 	const trades = fills.filter(({ isSettlement }) => !isSettlement);
 
-	const equities = [initialEquity, ...days.map(({ closeEquity }) => closeEquity)];
-	const returns = equities
-		.slice(1)
-		.map((equity, index) => equity / (equities[index] ?? Number.NaN) - 1);
-	const mean = average(returns);
-	const deviation = Math.sqrt(
-		sum(returns.map((value) => (value - mean) ** 2)) / (returns.length - 1),
-	);
+	const returns = dailyReturns({ initialEquity, days });
 	const downside = Math.sqrt(average(returns.map((value) => Math.min(value, 0) ** 2)));
-	const annualMean = mean * Math.sqrt(DAYS_PER_YEAR);
+	const annualMean = average(returns) * Math.sqrt(DAYS_PER_YEAR);
 
 	const growth = last.closeEquity / initialEquity;
 	const cagr = growth ** (DAYS_PER_YEAR / days.length) - 1;
@@ -155,7 +178,7 @@ export function measure(history: AccountHistory, span: Span = {}): PeriodMetrics
 		lastDay: utcDay(last.day),
 		netReturn: growth - 1,
 		cagr,
-		sharpe: ratio(annualMean, deviation),
+		sharpe: sharpeRatio(returns),
 		sortino: ratio(annualMean, downside),
 		calmar: ratio(cagr, drawdowns.maxDrawdown),
 		...drawdowns,

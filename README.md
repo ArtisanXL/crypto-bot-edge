@@ -27,9 +27,9 @@ pnpm install
 pnpm backtest
 ```
 
-The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. Datasets with real prices are refused until the criteria for judging them are in place.
+The backtest runs the trend basket on a small file of made-up prices and prints a JSON report, so the numbers show that the engine works and say nothing about real markets. The report ends in a [verdict](#verdict). Real prices are accepted only in the [registered run](#run-on-real-prices).
 
-The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
+The starting cash, costs and order minimum come from the [run registration](apps/backtest/registrations/trend-basket.json). `runs` holds the primary variant: one run for each cost of 10, 20 and 40 bps per side, and one at 20 bps in which every target is one day late, exits and reselections included. The daily loss limit is on. The drawdown limit is off, and `drawdownLimitHitAt` records its first breach. That needs two readings in a row, so it can be empty although one reading made `maxDrawdown` reach 20%. Each run has these results:
 
 | Field | Meaning |
 |---|---|
@@ -43,7 +43,69 @@ The starting cash, costs and order minimum come from the [run registration](apps
 | `frozenDays`, `haltedDays` | Days without the newest candle, and days without a possible trade, summed over coins |
 | `byYear`, `byInstrument`, `recent` | Results by year, by coin, and from 2025-04-01. Each year and `recent` start with their own equity and peak. |
 
-The report has no comparison with a benchmark yet.
+`informationalRuns` holds three more runs at 20 bps. Each differs from the primary in one setting, shown in `lookbacks`, `fixedUniverse` and `orderMinimum`, and none of them affects the outcome:
+
+| `variant` | Difference |
+|---|---|
+| `long-lookbacks` | Only the seven lookbacks of 20 days and longer. Each long model is worth a seventh of the coin's share instead of a ninth. |
+| `fixed-universe` | The 12 largest eligible coins at the start of the first month, chosen by the monthly rule and never reselected. For the registered period that is 2021-01-01. |
+| `no-order-minimum` | No smallest order value. The lot size still applies. |
+
+`variantsTried` is 3: the primary, the long lookbacks and the fixed universe. Costs, the delay and the order minimum are not strategy rules, so they do not count.
+
+`baselines` holds four other strategies to compare the primary with, at 20 bps and with the same fills and order minimum. The daily loss limit is off for them, and like in every backtest the drawdown limit is only recorded. They do not count as variants.
+
+| `baseline` | What it holds |
+|---|---|
+| `hold-bitcoin` | Bitcoin, bought once |
+| `hold-basket` | The coins of the first month, bought once in equal parts and never resized. A settled coin leaves cash. With fewer than 12 eligible coins, the parts are larger. A coin that is halted on the first day is bought later, and may then be adjusted again. |
+| `volatility-basket` | The primary without its trend filter: the same monthly universe, volatility sizing and drift band, but always fully long |
+| `single-model` | The primary with only its 20-day lookback |
+
+`randomTiming` tells timing apart from exposure. It moves the daily long shares and costs of the primary at 20 bps by one common number of days for all coins, 1,000 times, and counts the versions with a lower Sharpe ratio. Days that move past the end start over at the beginning. Every day keeps the coins that were selected then, with their own volatility and prices. A coin's place in the basket that stays empty for a while moves with its last long share, so a gap in the universe does not weaken the shifted versions.
+
+| Field | Meaning |
+|---|---|
+| `draws`, `beaten` | Shifted versions, and how many of them the strategy beats. A tie does not count. |
+| `simplifiedSharpe` | Of the strategy in the simplified simulator that also scores the shifted versions. It reaches its target weights every day from 00:35 to 00:35 UTC, without an order minimum, drift band or loss limit. It cannot trade a halted coin either, but one that leaves the universe while halted is dropped at its last price. |
+| `engineSharpe`, `sharpeGap` | Of the same run in the engine, and simplified minus engine |
+
+The versions are correlated, so the count is a fixed hurdle and not a significance test. `randomTiming` is `null` when the period is too short for 1,000 different shifts of at least 90 days in both directions, which takes 1,179 days. The made-up prices cover less than that.
+
+`bootstrap` and `deflatedSharpe` show how much luck could explain the primary at 20 bps. Both are for information and never affect the outcome.
+
+`bootstrap` puts the daily returns together again 1,000 times from random blocks of 20 consecutive days, so that days which move together stay together. A block that reaches the end of the period continues at its start. The primary and the `volatility-basket` baseline always use the same days. `sharpe` is the annualized Sharpe ratio of the primary, and `sharpeDifference` is that ratio minus the one of the baseline. Each shows the value `measured` in the run and the range from `low` to `high` that holds the middle 95% of the draws. It is `null` when a ratio is undefined, or when the period is not longer than one block.
+
+`deflatedSharpe` compares the Sharpe ratio with the best one that several strategies without any edge would reach by luck, after [Bailey and López de Prado](https://papers.ssrn.com/abstract=2460551). It is `null` when the primary has no Sharpe ratio.
+
+| Field | Meaning |
+|---|---|
+| `dailySharpe`, `dayCount`, `skewness`, `kurtosis` | Of the daily returns. The Sharpe ratio is not annualized here, and the kurtosis of a normal distribution is 3. |
+| `observedVariance`, `usedVariance` | Variance of the daily Sharpe ratio across the variants in `variantsTried`, and the larger of that and `1/(dayCount - 1)` |
+| `trials` | For 3, 10, 50 and 100 independent strategies tried (`count`), because the number of earlier ones is unknown: the annualized Sharpe ratio expected from luck alone (`luckySharpe`), and the confidence that the true one is above it (`probability`), which is the Deflated Sharpe Ratio. It treats days as independent. Variants of one strategy are not independent, so `variantsTried` is not a row of this table. |
+
+### Verdict
+
+`verdict` checks six criteria on the primary at 20 bps. Their thresholds are in the run registration and were fixed before the first run on real prices. All six must hold.
+
+| `criterion` | Holds when |
+|---|---|
+| `drawdown` | `maxDrawdown` is below 20% |
+| `volatility-basket-sharpe` | The Sharpe ratio is above that of the `volatility-basket` baseline |
+| `random-timing` | At least 950 of the 1,000 shifted versions are beaten |
+| `recent-period` | From 2025-04-01, the net return is at least that of the `volatility-basket` baseline, or the drawdown is smaller |
+| `profit` | The total net profit is above zero, and no coin supplies more than half of it |
+| `delay` | The Sharpe ratio is above zero, and the run with targets one day late keeps at least half of it |
+
+Each criterion lists its `checks` with the `value`, the comparison `needed`, the `threshold` and whether it `holds`. `needs` says whether all checks or any one of them must hold. A value or threshold that is missing or not finite is shown as `null` and fails the criterion.
+
+| `outcome` | Meaning |
+|---|---|
+| `pass` | All criteria hold. A reason to trade on paper, not a forecast of profit. |
+| `fail` | At least one criterion fails |
+| `inconclusive: survivorship bias` | All criteria hold, but the dataset lacks registered delisted pairs or they end more than a day early. `missingDelistedPairs` names them. |
+
+The made-up prices contain no delisted pairs and are too short for random timing, so their outcome is always `fail` and says nothing about the strategy.
 
 A coin without its newest daily candle, or without trades from 00:05 to 00:35 UTC, is halted: it cannot be traded and keeps its last price. When eight daily candles in a row are missing, the position is settled at 0.9 times the last price, less the fee. If it trades again later on a halted day, its close still values the position at 23:59 UTC.
 
@@ -52,6 +114,14 @@ A coin without its newest daily candle, or without trades from 00:05 to 00:35 UT
 `pnpm --filter @crypto-bot-edge/backtest download` saves the daily spot candles of every USDT pair in the [Binance public archive](https://github.com/binance/binance-public-data), delisted ones included, as one dataset in `apps/backtest/data`. For every coin that the monthly rule ever selected in the backtest period, and for Bitcoin, it adds the 5-minute candles from 00:05 to 00:35 UTC, which set the fill prices. It checks every file against its published checksum and writes no dataset when a file is damaged or a candle makes no sense. Run it again to resume: finished files are not downloaded twice. A pair that misses more than 7 days, or whose ticker was reused for another coin, becomes two instruments. The archive has no tick and lot sizes, so they are estimated from the decimals of the prices and volumes. The files stay on your computer and are ignored by git.
 
 The summary shows the SHA-256 of the dataset and what to review before any result is calculated: days without fill prices (`fillGaps`), base volumes that overflowed in the archive and were restored (`restoredVolumes`), and daily closes that moved by more than a factor of three (`extremeMoves`). It contains no strategy results.
+
+## Run on real prices
+
+`pnpm backtest --data data/dataset.json` runs the registered period on the downloaded dataset. The path is relative to `apps/backtest`. The run is refused unless all of these match the current commit:
+
+- The working tree has no uncommitted changes, new files included.
+- The registration is the committed one, and the period is the registered one.
+- The SHA-256 of the dataset is the one in `apps/backtest/registrations/trend-basket-dataset.json`, which must be for the same registration and period. Until that file is committed, every real dataset is refused.
 
 ## Run the Worker locally
 
